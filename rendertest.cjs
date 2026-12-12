@@ -184,16 +184,16 @@ function fullRows() {
 // useState 下标（见 client.js 组件开头的声明顺序）：
 const IDX = {
   lang: 0, rows: 1, delta: 2, lastSpent: 3, loading: 4, updatedAt: 5,
-  error: 6, now: 7, pos: 8, collapsed: 9, hidden: 10, hiddenIds: 11, configOpen: 12,
-  today: 13, size: 14,
-  // WorkBuddy 分区：接在 size 之后，前十五个下标不受影响。
-  wbRows: 15, wbLedger: 16, wbConnected: 17, wbOpen: 18, wbLoading: 19,
+  error: 6, now: 7, pos: 8, hidden: 9, hiddenIds: 10, configOpen: 11,
+  today: 12, size: 13,
+  // WorkBuddy 分区：接在 size 之后，前面十四个下标不受影响。
+  wbRows: 14, wbLedger: 15, wbConnected: 16, wbOpen: 17, wbLoading: 18,
   // 视图与 token 用量：接在 WorkBuddy 之后。
-  view: 20, usage: 21, usageDate: 22, statsSplit: 23, mainSplit: 24,
+  view: 19, usage: 20, usageDate: 21, statsSplit: 22, mainSplit: 23,
   // 北辰 API 及后续大栏：声明在所有 useState 之后，下标依次排开。
-  beichen: 25, codex: 26, ofmTokens: 27, agy: 28, hiddenSections: 29, codexOpen: 30, beichenOpen: 31, ofmOpen: 32, agyOpen: 33, claudeOpen: 34,
+  beichen: 24, codex: 25, ofmTokens: 26, agy: 27, hiddenSections: 28, codexOpen: 29, beichenOpen: 30, ofmOpen: 31, agyOpen: 32, claudeOpen: 33,
   // 主订阅：接在最后一栏的折叠状态之后。
-  primary: 35,
+  primary: 34,
 }
 
 /** WorkBuddy 分区节点。 */
@@ -375,12 +375,9 @@ check('展开北辰分区后列出明细',
 check('默认不显示配置面板',
   hasConfigPane(render({ [IDX.rows]: fullRows(), [IDX.hiddenIds]: new Set() })), false)
 
+// 配置面板与统计页同样是整块内容，不会互相叠加。
 check('configOpen 为 true 时显示配置面板',
   hasConfigPane(render({ [IDX.rows]: fullRows(), [IDX.hiddenIds]: new Set(), [IDX.configOpen]: true })), true)
-
-// 收起状态下即使 configOpen 也不显示（面板挂在 collapsed 判断之下）。
-check('收起时不显示配置面板',
-  hasConfigPane(render({ [IDX.rows]: fullRows(), [IDX.hiddenIds]: new Set(), [IDX.configOpen]: true, [IDX.collapsed]: true })), false)
 
 // ── 4b. WorkBuddy 分区 ────────────────────────────────────────────────────
 // 未连接时给一句说明；连上但收起时只有头部；展开才逐账号列。
@@ -772,14 +769,15 @@ check('收起时不显示配置面板',
 
   check('没拖过时用默认宽度', panelOf({}).props.style.width, 340)
   check('没拖过时高度自适应', panelOf({}).props.style.height, 'auto')
+  check('没拖过时没有高度上限', panelOf({}).props.style.maxHeight, 'none')
+  // 拉出来的高度是上限，不是固定值：内容变少时卡片跟着缩，底下不留空白。
   const sized = panelOf({ [IDX.size]: { width: 480, height: 320 } }).props.style
   check('尺寸状态落到宽度', sized.width, 480)
-  check('尺寸状态落到高度', sized.height, 320)
+  check('拉过之后高度仍是自适应', sized.height, 'auto')
+  check('拉出来的高度当作上限', sized.maxHeight, 320)
 
   check('只调宽度时高度仍自适应',
     panelOf({ [IDX.size]: { width: 480, height: null } }).props.style.height, 'auto')
-  check('折叠时高度回落自适应',
-    panelOf({ [IDX.size]: { width: 480, height: 320 }, [IDX.collapsed]: true }).props.style.height, 'auto')
 
   // 八个方向的热区与光标：上下、左右、两个对角各成一组。
   check('八个方向的热区与光标齐全', handlesOf({}), [
@@ -894,9 +892,71 @@ check('收起时不显示配置面板',
   store.delete('ofm-credit-watch.primary')
 }
 
-// ── 14. 大栏折叠/展开把固定高度重置为自适应 ──────────────────────────────
-// 固定高度下切换大栏看不出高度变化，所以折叠/展开时把高度放回自适应；
-// 内容区仍封顶 320px，展开再多也让内容自己滚，卡片不会长满一屏。
+// ── 13b. 收起成小胶囊后仍可拖动 ──────────────────────────────────────────
+// 回归测试。胶囊原来只有一个 onClick，收起之后就再也移不动了。现在同一个
+// 手势兼两件事：位移超过 3px 算拖动，原地松手才算点开。
+{
+  const fakeRoot = {
+    style: { right: '16px' },
+    offsetWidth: 120,
+    offsetHeight: 28,
+    getBoundingClientRect: () => ({ left: 1144, top: 88, right: 1264, bottom: 116, width: 120, height: 28 }),
+  }
+  fakeRoot.closest = () => fakeRoot
+  const originQuery = global.document.querySelector
+  global.document.querySelector = () => fakeRoot
+
+  const pillButton = () => {
+    const tree = render({
+      [IDX.hidden]: true, [IDX.rows]: fullRows(), [IDX.hiddenIds]: new Set(),
+      [IDX.primary]: 'ofm',
+    })
+    return flatten(tree).find(node => node.type === 'button' && node.props.title === '拖动可移动，点一下展开')
+  }
+
+  check('胶囊按钮带拖动提示', pillButton() !== undefined, true)
+  check('胶囊按钮可拖动', ['onPointerDown', 'onPointerMove', 'onPointerUp']
+    .every(key => typeof pillButton().props[key] === 'function'), true)
+  check('胶囊按钮是抓手光标', pillButton().props.style.cursor, 'grab')
+
+  // 拖一段：位置跟着走，并且立刻写到 DOM 上。
+  let button = pillButton()
+  button.props.onPointerDown({
+    button: 0, clientX: 1200, clientY: 100, currentTarget: fakeRoot, pointerId: 1,
+    preventDefault() {}, stopPropagation() {},
+  })
+  button.props.onPointerMove({ clientX: 1100, clientY: 200, currentTarget: fakeRoot })
+  check('拖胶囊：位置落到状态上', hooks[IDX.pos].top, 188)
+  check('拖胶囊：按距右边的距离存', hooks[IDX.pos].relRight, 116)
+  check('拖胶囊：DOM 上边界同步写下去', fakeRoot.style.top, '188px')
+  // 胶囊宽度随读数变，只按 right 定位；写 left 会让它跟宽度变化打架。
+  check('拖胶囊：DOM 仍按右边定位', fakeRoot.style.right, '116px')
+  check('拖胶囊：DOM 不写左边界', fakeRoot.style.left, undefined)
+
+  // 拖过之后再松手，浏览器补的那次 click 不该把窗口展开。
+  button.props.onPointerUp({ currentTarget: fakeRoot, pointerId: 1 })
+  button.props.onClick({ stopPropagation() {} })
+  check('拖过之后松手不展开', hooks[IDX.hidden], true)
+
+  // 原地按下松手：位移没超阈值，点开照常生效。
+  button = pillButton()
+  button.props.onPointerDown({
+    button: 0, clientX: 1200, clientY: 100, currentTarget: fakeRoot, pointerId: 3,
+    preventDefault() {}, stopPropagation() {},
+  })
+  button.props.onPointerMove({ clientX: 1202, clientY: 101, currentTarget: fakeRoot })
+  button.props.onPointerUp({ currentTarget: fakeRoot, pointerId: 3 })
+  check('抖动两像素不算拖动', hooks[IDX.pos].top, 89)
+  button.props.onClick({ stopPropagation() {} })
+  check('没拖动时点一下能展开', hooks[IDX.hidden], false)
+
+  global.document.querySelector = originQuery
+  store.delete('ofm-credit-watch.position')
+}
+
+// ── 14. 大栏折叠/展开不再改动卡片高度 ────────────────────────────────────
+// 高度已经改成「始终自适应 + 上限」，切换大栏时卡片会自己跟着内容缩，
+// 不需要（也不该）再把手动拉出的高度清成 null —— 那样会连用户设的上限一起清掉。
 {
   /** 取某个大栏的标题栏：包裹层的第一个子节点就是可点的头部。 */
   const headOf = (tree, key) => {
@@ -924,37 +984,92 @@ check('收起时不显示配置面板',
     const head = headOf(tree, key)
     check(`${label} 大栏标题栏可点`, typeof head?.props?.onClick, "function")
     head.props.onClick({ stopPropagation() {} })
-    check(`${label} 大栏折叠/展开后高度回到自适应`, hooks[IDX.size].height, null)
-    check(`${label} 大栏折叠/展开保留宽度`, hooks[IDX.size].width, 340)
-    const saved = JSON.parse(store.get("ofm-credit-watch.size") ?? "null")
-    check(`${label} 大栏切换把自适应高度落盘`, saved?.height, null)
+    check(`${label} 大栏切换保留宽度`, hooks[IDX.size].width, 340)
+    check(`${label} 大栏切换保留高度上限`, hooks[IDX.size].height, 320)
     store.delete("ofm-credit-watch.size")
   }
 
-  // 本来就自适应：点一下不该产生尺寸写盘。
+  // 自适应高度下内容区封顶 320：内容再多也让内容区自己滚。
   store.delete("ofm-credit-watch.size")
   const auto = render({
     [IDX.rows]: fullRows(), [IDX.hiddenIds]: new Set(), [IDX.hiddenSections]: new Set(),
     [IDX.size]: { width: 340, height: null }, [IDX.ofmTokens]: ofmReading,
   })
-  headOf(auto, "ofm").props.onClick({ stopPropagation() {} })
-  check("自适应时切换大栏不重复写尺寸", store.has("ofm-credit-watch.size"), false)
-  check("自适应时切换大栏高度仍为自适应", hooks[IDX.size].height, null)
-
-  // 自适应高度下内容区封顶 320：内容再多也让内容区自己滚。
   const autoBody = flatten(auto).find(node => node.props?.["data-ofm-credit-watch-body"] !== undefined)
   check("自适应时内容区封顶 320px", autoBody?.props.style.maxHeight, 320)
   check("自适应时内容区自身滚动", autoBody?.props.style.overflowY, "auto")
 
-  // 拉过右下角之后内容区吃满剩余高度，不再受 320 限制。
+  // 拉过右下角之后内容区跟着放宽上限：600 - 标题栏 48。
+  // 关键是不能没有上限——「height:auto + max-height」下 flex 子项不会被压缩，
+  // 内容区一旦不限高，超出的部分就被卡片的 overflow:hidden 直接裁掉。
   const fixed = render({
     [IDX.rows]: fullRows(), [IDX.hiddenIds]: new Set(), [IDX.hiddenSections]: new Set(),
     [IDX.size]: { width: 340, height: 600 }, [IDX.ofmTokens]: ofmReading,
   })
   const fixedBody = flatten(fixed).find(node => node.props?.["data-ofm-credit-watch-body"] !== undefined)
-  check("固定高度时内容区不限高", fixedBody?.props.style.maxHeight, undefined)
-  check("固定高度时内容区吃满剩余空间", fixedBody?.props.style.flex, "1 1 auto")
+  check("有高度上限时内容区上限跟着放宽", fixedBody?.props.style.maxHeight, 552)
+  check("有高度上限时内容区自身滚动", fixedBody?.props.style.overflowY, "auto")
   store.delete("ofm-credit-watch.size")
+}
+
+// ── 14b. 拉过高度之后内容变少，卡片不该留空白 ────────────────────────────
+// 回归测试。尺寸曾经被当成固定高度写进 style，于是只剩三行内容时卡片底部
+// 还占着当初拉出来的那一整块，看起来像一片空白。现在高度一律 auto，
+// 拉出来的那个数只作 maxHeight 约束。
+{
+  const panelOf = overrides => flatten(render(overrides))
+    .find(node => node.props?.['data-ofm-credit-watch'] === 'panel')
+
+  // 拉过 900 高、但大栏都收起：卡片仍按内容算高，只是不得超过 900。
+  const allCollapsed = {
+    [IDX.rows]: fullRows(), [IDX.hiddenIds]: new Set(),
+    [IDX.wbRows]: wbRows(), [IDX.wbConnected]: true, [IDX.wbOpen]: false,
+    [IDX.codex]: codexReading, [IDX.codexOpen]: false,
+    [IDX.beichen]: beichenReading, [IDX.beichenOpen]: false,
+    [IDX.ofmTokens]: ofmReading, [IDX.ofmOpen]: false,
+    [IDX.size]: { width: 340, height: 900 },
+  }
+  const style = panelOf(allCollapsed).props.style
+  check('内容变少时卡片高度跟着内容', style.height, 'auto')
+  check('拉出来的高度只作上限', style.maxHeight, 900)
+  // 内容区不会因为上限而撑开：仍按自身内容算高。
+  check('内容区不按上限撑高', panelOf(allCollapsed).props.style.minHeight, undefined)
+}
+
+// ── 14c. 内容超高时必须能滚，不能被卡片裁掉 ──────────────────────────────
+// 回归测试。截图里统计页下方的数字整行不见了。原因是面板用了
+// 「height:auto + max-height」：这种组合下 flex 子项不会被压缩，内容区长到
+// 自然高度、自身 overflowY 不触发，多出来的部分被面板的 overflow:hidden
+// 直接剪掉。所以内容区必须始终有一个不高于卡片上限的 maxHeight。
+{
+  const bodyOf = overrides => flatten(render(overrides))
+    .find(node => node.props?.['data-ofm-credit-watch-body'] !== undefined)
+  const base = { [IDX.rows]: fullRows(), [IDX.hiddenIds]: new Set(), [IDX.hiddenSections]: new Set() }
+
+  // 统计页内容多（七格合计 + 三桶 + 明细 + 分隔条 + 累计行）。
+  const stats = bodyOf({ ...base, [IDX.view]: 'stats', [IDX.usage]: {
+    available: true,
+    days: [{ date: '2026-12-12', ofm: { input: 100, output: 50, cacheRead: 1000, calls: 2 },
+      workbuddy: { input: 200, output: 80, cacheRead: 2000, calls: 3 },
+      byChannel: { qoder: { input: 100, output: 50, cacheRead: 1000, calls: 2 } } }],
+  } })
+  check('统计页内容区可滚动', stats?.props.style.overflowY, 'auto')
+  check('统计页内容区有上限', Number.isFinite(stats?.props.style.maxHeight), true)
+
+  // 拉过高度之后上限跟着放宽，但依然存在。
+  const tall = bodyOf({ ...base, [IDX.view]: 'stats', [IDX.size]: { width: 340, height: 700 } })
+  check('拉高后内容区上限放宽', tall?.props.style.maxHeight, 652)
+  check('拉高后内容区仍可滚动', tall?.props.style.overflowY, 'auto')
+
+  // 拖过分隔条的那一路（flex 分配）同样要能滚，不能靠外层裁剪。
+  const split = bodyOf({ ...base, [IDX.mainSplit]: 200, [IDX.ofmTokens]: ofmReading })
+  check('拖过分隔条后内容区也可滚动', split?.props.style.overflowY, 'auto')
+  check('拖过分隔条后内容区也有上限', Number.isFinite(split?.props.style.maxHeight), true)
+
+  // 没拉过高度时上限是 320，与默认观感一致。
+  check('默认上限 320', bodyOf(base)?.props.style.maxHeight, 320)
+  // 上限不会小于一个可用下限，避免拉到极矮时内容区塌成 0。
+  check('极矮时上限保底', bodyOf({ ...base, [IDX.size]: { width: 340, height: 130 } })?.props.style.maxHeight, 160)
 }
 
 // ── GPT 订阅栏悬浮提示：不展开也能看到重置时刻 ─────────────────────────────
@@ -1086,13 +1201,16 @@ check('收起时不显示配置面板',
   // 直接改 DOM 的那一份也要同步写上 top。只写 height 会留下"高度已变、
   // 上边界未变"的中间态，拖动时看起来就是下边界跟着上边界一起动。
   check('拖上边：DOM 上边界同步写下去', fakeRoot.style.top, '60px')
-  check('拖上边：DOM 高度同步写下去', fakeRoot.style.height, '360px')
+  // 拖出来的是上限：DOM 高度仍是 auto，约束落在 maxHeight 上。
+  check('拖上边：DOM 高度保持自适应', fakeRoot.style.height, 'auto')
+  check('拖上边：DOM 上限同步写下去', fakeRoot.style.maxHeight, '360px')
 
   // 位置与尺寸都已落盘：重开一次应当从 localStorage 读回同一份。
   const reopened = flatten(render({}))
     .find(node => node.props?.['data-ofm-credit-watch'] === 'panel')
   check('重开后：卡片停在上边界 60', reopened.props.style.top, 60)
-  check('重开后：高度仍是 360', reopened.props.style.height, 360)
+  check('重开后：高度上限仍是 360', reopened.props.style.maxHeight, 360)
+  check('重开后：高度仍自适应', reopened.props.style.height, 'auto')
 
   // 同一模式的第二处：拖标题栏时两个方向也要一起写进 DOM，
   // 只写 left 会让斜着拖时纵向滞后一帧。
@@ -1116,22 +1234,23 @@ check('收起时不显示配置面板',
 {
   const tree = render({ [IDX.rows]: fullRows() })
   const nodes = flatten(tree)
-  const titles = ['立即刷新', '选择显示哪些渠道', '收起', '隐藏']
+  const titles = ['立即刷新', '选择显示哪些渠道', '隐藏']
   const buttons = titles.map(title => nodes.find(node => node.type === 'button' && node.props.title === title))
-  check('标题栏四个按钮都存在', buttons.every(Boolean), true)
-  check('四个按钮均提供 30px 命中范围且不会被压缩',
+  check('标题栏三个按钮都存在', buttons.every(Boolean), true)
+  check('三个按钮均提供 30px 命中范围且不会被压缩',
     buttons.map(button => [button.props.style.width, button.props.style.height, button.props.style.flex]),
     titles.map(() => [30, 30, '0 0 30px']))
-  check('四个按钮仍有点击处理', buttons.every(button => typeof button.props.onClick === 'function'), true)
+  check('三个按钮仍有点击处理', buttons.every(button => typeof button.props.onClick === 'function'), true)
   let stopped = 0
   for (const button of buttons) button.props.onPointerDown({ stopPropagation() { stopped += 1 } })
-  check('按下按钮不会触发标题栏拖动', stopped, 4)
+  check('按下按钮不会触发标题栏拖动', stopped, 3)
   const head = nodes.find(node => node.props?.style?.cursor === 'grab')
   check('标题栏右侧避让右上角缩放热区', head.props.style.padding, '9px 16px 8px 10px')
   check('缩放热区仍然存在', nodes.filter(node => node.props?.['data-ofm-credit-watch-handle']).length, 8)
 }
 
-// ── 重启后折叠态遇到窗口尺寸变化 ─────────────────────────────────────────
+// ── 固定高度下窗口尺寸变化 ───────────────────────────────────────────────
+// 卡片被拉成固定高度之后，窗口缩小时高度要跟着夹回可用范围，不能撑出屏幕。
 {
   const originalQuery = document.querySelector
   const originalAdd = window.addEventListener
@@ -1143,29 +1262,22 @@ check('收起时不显示配置面板',
   document.querySelector = selector => selector.includes('ofm-credit-watch') ? root : null
   window.addEventListener = (name, fn) => { listeners[name] = fn }
   window.removeEventListener = () => {}
-  store.set('ofm-credit-watch.collapsed', '1')
   store.set('ofm-credit-watch.size', JSON.stringify({ width: 340, height: 320 }))
   try {
     const tree = render({ [IDX.rows]: fullRows() })
-    check('重启后恢复折叠状态', countRows(tree), 0)
-    check('重启后折叠卡片高度自适应', tree.props.style.height, 'auto')
+    check('高度上限落到卡片上', tree.props.style.maxHeight, 320)
+    check('卡片高度仍是自适应', tree.props.style.height, 'auto')
     effects.find(fn => String(fn).includes("window.addEventListener('resize'"))()
     listeners.resize()
-    check('折叠状态下窗口尺寸变化不会撑开卡片', root.style.height, 'auto')
-    check('窗口尺寸变化保留展开高度', hooks[IDX.size].height, 320)
-    const toggle = flatten(tree).find(node => node.type === 'button' && node.props.title === '展开')
-    toggle.props.onClick({ stopPropagation() {} })
-    cursor = 0
-    const expanded = t.CreditWatch({ ctx: {} })
-    check('展开后恢复大栏（渠道列表已移除）', countRows(expanded), 0)
-    check('展开后恢复原来的高度', expanded.props.style.height, 320)
-    check('展开状态写入持久化存储', store.get('ofm-credit-watch.collapsed'), '0')
+    // 视口高度桩件是 800：320 高、top 88，仍在界内，上限不该被改动。
+    check('窗口尺寸变化保留原上限', hooks[IDX.size].height, 320)
+    check('窗口尺寸变化后上限同步到 DOM', root.style.maxHeight, '320px')
+    check('窗口尺寸变化后高度仍自适应', root.style.height, 'auto')
   } finally {
     effectCapture = null
     document.querySelector = originalQuery
     window.addEventListener = originalAdd
     window.removeEventListener = originalRemove
-    store.delete('ofm-credit-watch.collapsed')
     store.delete('ofm-credit-watch.size')
     store.delete('ofm-credit-watch.position')
   }

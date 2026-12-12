@@ -70,8 +70,6 @@ window.__ModuleLoader__.load({
     const AGY_OPEN_KEY = 'ofm-credit-watch.agyOpen'
     /** Claude 订阅分区的折叠状态持久化键。 */
     const CLAUDE_OPEN_KEY = 'ofm-credit-watch.claudeOpen'
-    /** 折叠状态持久化键。 */
-    const COLLAPSE_KEY = 'ofm-credit-watch.collapsed'
     /** 被用户隐藏的渠道 id 列表持久化键。存「隐藏」而不是「显示」：
      *  新版本 OFM 若新增渠道，它会默认显示出来，而不是悄悄消失。 */
     const HIDDEN_KEY = 'ofm-credit-watch.hiddenChannels'
@@ -117,6 +115,8 @@ window.__ModuleLoader__.load({
     /** 右下角拖拽角与右侧边缘手柄的命中尺寸。 */
     const HANDLE_CORNER = 14
     const HANDLE_EDGE = 6
+    /** 标题栏高度：内容区算上限时要从卡片上限里减掉它（含底边框）。 */
+    const HEAD_HEIGHT = 48
     /** 八个缩放方向：四条边 + 四个角。顺序即渲染顺序，边在前、角在后（角压边）。 */
     const HANDLES = ['n', 's', 'w', 'e', 'nw', 'ne', 'sw', 'se']
     /** 每个方向的光标：对角分 nwse / nesw 两种，与 Windows 窗口一致。 */
@@ -228,10 +228,9 @@ window.__ModuleLoader__.load({
         noData: '未返回余额',
         failed: '查询失败',
         retryOnNext: '将在下一分钟自动重试',
-        collapse: '收起',
-        expand: '展开',
         close: '隐藏',
         show: '积分',
+        pillDragHint: '拖动可移动，点一下展开',
         dragHint: '拖动标题栏可移动',
         resizeCorner: '拖动可改宽高，双击复位',
         resizeEdge: '拖动只改宽度，双击复位',
@@ -373,10 +372,9 @@ window.__ModuleLoader__.load({
         noData: 'no balance returned',
         failed: 'query failed',
         retryOnNext: 'retries automatically next minute',
-        collapse: 'Collapse',
-        expand: 'Expand',
         close: 'Hide',
         show: 'Credits',
+        pillDragHint: 'Drag to move, click to expand',
         dragHint: 'Drag the title bar to move',
         resizeCorner: 'Drag to resize, double-click to reset',
         resizeEdge: 'Drag to change the width only, double-click to reset',
@@ -1295,9 +1293,6 @@ window.__ModuleLoader__.load({
 
       // 位置与折叠状态：读一次 localStorage，读不到用默认值（右上角）。
       const [pos, setPos] = useState(loadPos)
-      const [collapsed, setCollapsed] = useState(() => {
-        try { return window.localStorage?.getItem(COLLAPSE_KEY) === '1' } catch { return false }
-      })
       const [hidden, setHidden] = useState(false)
       // 被用户隐藏的渠道；只影响渲染，不影响轮询——取消勾选后再勾回来，
       // 数字是现成的，不用等下一分钟。
@@ -1405,7 +1400,11 @@ window.__ModuleLoader__.load({
         // 只写 left 时纵向要慢一帧，斜着拖会看着像卡片在飘。
         const root = document.querySelector('[data-ofm-credit-watch]')
         if (root) {
-          root.style.left = `${leftOf(next, window.innerWidth, root.offsetWidth)}px`
+          // 胶囊的宽度随读数变化（「积分 9.5k」与「Gemini 5h 80% · 1w 95%」
+          // 差一倍），它按距右边的距离定位；面板按宽度换算左边。
+          // 内联 style 上有没有 right 就是这两种形态的现成判据。
+          if (root.style.right) root.style.right = `${Math.max(0, next.relRight)}px`
+          else root.style.left = `${leftOf(next, window.innerWidth, root.offsetWidth)}px`
           root.style.top = `${Math.round(next.top)}px`
         }
       }, [])
@@ -1441,31 +1440,17 @@ window.__ModuleLoader__.load({
         const root = document.querySelector('[data-ofm-credit-watch="panel"]')
         if (root) {
           root.style.width = `${next.width}px`
-          // 折叠时不能把保存的展开高度写回 DOM，否则重启后的窗口尺寸事件
-          // 会把只有标题栏的卡片撑出一大片空白。
-          root.style.height = collapsed || next.height === null ? 'auto' : `${next.height}px`
+          // 高度始终自适应：拖出来的高度只当上限，内容变少时卡片跟着缩，
+          // 不会在底下留一片空白。上限为空表示「随内容长」，没有约束。
+          root.style.height = 'auto'
+          root.style.maxHeight = next.height === null ? 'none' : `${next.height}px`
           root.style.left = `${left}px`
           // 上边界同样要同步写。高度立刻变了、上边界还在等重渲染时，中间态
           // 就是"新高度 + 旧上边界"，底边被推出去；pointermove 属于 continuous
           // 事件，重渲染不保证赶在同一次绘制之前，中间态会被画出来。
           if (top !== null) root.style.top = `${top}px`
         }
-      }, [collapsed])
-
-      /**
-       * 大栏折叠/展开后，把手动拉出的固定高度重置为自适应。
-       *
-       * 固定高度下大栏切换不会改变卡片高度，内容只在固定框里滚动，用户
-       * 看不到「展开变大、折叠变小」的联动。重置成自适应后，高度回到
-       * 「标题栏 + 内容（内容区仍封顶 320px）」的随内容模型，切换大栏才有
-       * 可见变化。本就处于自适应时直接返回，不触发多余渲染与写盘。
-       */
-      const resetAutoHeight = useCallback(() => {
-        if (size.height === null) return
-        const next = { ...size, height: null }
-        setSize(next)
-        saveSize(next)
-      }, [size])
+      }, [])
 
       /**
        * 写回隐藏集合。先更新界面再落盘：即使 localStorage 不可用（隐私模式、
@@ -1801,13 +1786,22 @@ window.__ModuleLoader__.load({
       // 用 pointer 事件而不是 mouse：触摸屏与手写笔同样可用，且 setPointerCapture
       // 让指针移出窗口时拖动不中断。拖动期间不更新 React 状态里的位置以外的东西。
       const drag = useRef(null)
+      // 胶囊上「拖动」与「点开」共用一个手势：记下本次按下是否真的移动过。
+      // 松手之后浏览器还会补一个 click，靠它区分是拖动还是点一下。
+      // 用 ref 而不是状态：它只在同一次手势内有效，不该触发渲染。
+      const dragMoved = useRef(false)
       const onPointerDown = useCallback(event => {
         if (event.button !== undefined && event.button !== 0) return
         const target = event.currentTarget
         const root = target?.closest?.('[data-ofm-credit-watch]')
         if (root === null || root === undefined) return
         const rect = root.getBoundingClientRect()
-        drag.current = { dx: event.clientX - rect.left, dy: event.clientY - rect.top }
+        dragMoved.current = false
+        // 按下时记一次起点：胶囊上同一个手势既是拖动又是展开，靠位移量区分。
+        drag.current = {
+          dx: event.clientX - rect.left, dy: event.clientY - rect.top,
+          startX: event.clientX, startY: event.clientY, moved: false,
+        }
         try { target.setPointerCapture?.(event.pointerId) } catch { /* 非指针环境 */ }
         event.preventDefault()
       }, [])
@@ -1816,10 +1810,17 @@ window.__ModuleLoader__.load({
         if (state === null) return
         const root = event.currentTarget?.closest?.('[data-ofm-credit-watch]')
         const width = root?.offsetWidth ?? PANEL_WIDTH
-        const height = 48
+        // 下边界按实测高度夹取：胶囊只有一行高（约 28px），沿用面板的 48
+        // 会允许它拖到视口底边之外。取不到时退回原值。
+        const height = root?.offsetHeight || 48
         const left = Math.min(Math.max(0, event.clientX - state.dx), Math.max(0, window.innerWidth - width))
         const top = Math.min(Math.max(0, event.clientY - state.dy), Math.max(0, window.innerHeight - height))
         // 存相对右边的距离；窗口一缩窄仍会贴边。
+        if (!state.moved
+          && (Math.abs(event.clientX - state.startX) > 3 || Math.abs(event.clientY - state.startY) > 3)) {
+          state.moved = true
+          dragMoved.current = true
+        }
         persistPos({ relRight: Math.max(0, window.innerWidth - left - width), top: Math.round(top) })
       }, [persistPos])
       const onPointerUp = useCallback(event => {
@@ -1835,15 +1836,12 @@ window.__ModuleLoader__.load({
       const resizeHandlers = dir => ({
         onPointerDown: event => {
           if (event.button !== undefined && event.button !== 0) return
-          // 折叠时的高度就是标题栏，纵向没有可拉的余地：这类方向不响应。
-          const mode = collapsed ? dir.replace(/[ns]/g, '') : dir
-          if (mode === '') return
           const target = event.currentTarget
           const root = target?.closest?.('[data-ofm-credit-watch]')
           if (root === null || root === undefined) return
           const rect = root.getBoundingClientRect()
           resize.current = {
-            mode,
+            mode: dir,
             startX: event.clientX,
             startY: event.clientY,
             rect: { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom },
@@ -2018,9 +2016,11 @@ window.__ModuleLoader__.load({
           left: leftOf(pos, typeof window.innerWidth === 'number' ? window.innerWidth : 1280, size.width),
           top: pos.top,
           width: size.width,
-          // 折叠态与"没拉过"都走自适应；显式高度只在用户拉过之后才生效。
-          height: collapsed || size.height === null ? 'auto' : size.height,
-          // 纵向 flex：高度固定时让列表区吃掉剩余空间、自己滚动。
+          // 高度始终随内容：拖出来的高度是上限，不是固定值。内容变少时
+          // 卡片跟着缩，下方不会留一片空白。
+          height: 'auto',
+          maxHeight: size.height === null ? 'none' : size.height,
+          // 纵向 flex：内容超出上限时让内容区吃掉剩余空间、自己滚动。
           display: 'flex',
           flexDirection: 'column',
           zIndex: 2147483000,
@@ -2046,7 +2046,7 @@ window.__ModuleLoader__.load({
           padding: '9px 16px 8px 10px',
           cursor: 'grab',
           flexShrink: 0,
-          borderBottom: collapsed ? 'none' : '1px solid var(--dsw-alias-border-l1, rgba(128,128,128,.16))',
+          borderBottom: '1px solid var(--dsw-alias-border-l1, rgba(128,128,128,.16))',
           touchAction: 'none',
         },
         title: { fontWeight: 600, fontSize: 12.5, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' },
@@ -2072,18 +2072,28 @@ window.__ModuleLoader__.load({
         //   3. 拖过分隔条：body 变成纵向 flex 容器，列表固定高度、下半区 flex:1
         //      吃掉剩余——只有这样才能"拖矮上面、下面变大"，横线才会真的跟着走。
         //      此时 body 自己不滚动，由两块各自滚。
+        // 内容区高度上限。
+        //
+        // 面板现在是「height:auto + max-height」，这种组合下 flex 子项**不会**
+        // 被压缩：body 会按内容长到自然高度，自身 overflowY 不触发，超出的
+        // 部分被 panel 的 overflow:hidden 直接裁掉（表现为下半区内容凭空消失）。
+        // 所以这里显式把 body 的高度也按同一个上限夹一次，让该滚的真的滚。
+        //
         // 三种情形：
-        //   1. 默认（没拖过分隔条）：整体滚动，最高 320；
-        //   2. 卡片被拉过右下角：body 吃满剩余空间并滚动；
-        //   3. 拖过分隔条：body 变成纵向 flex 容器，上下两块真正分配高度——
-        //      列表定高、下半区吃剩余。这样横线拖到哪就跟到哪。
-        // 设置面板展开时也回到普通布局：那时分隔条不显示，列表若仍按
-        // 拖出来的固定高度占位，勾选表就会被挤到下半部分去。
-        body: mainSplit !== null && !collapsed && !configOpen
-          ? { flex: '1 1 auto', minHeight: 0, display: 'flex', flexDirection: 'column', padding: '4px 0 6px' }
-          : size.height === null || collapsed
-            ? { maxHeight: 320, overflowY: 'auto', padding: '4px 0 6px' }
-            : { flex: '1 1 auto', minHeight: 0, overflowY: 'auto', padding: '4px 0 6px' },
+        //   1. 默认（没拉过高、没拖过分隔条）：最高 320；
+        //   2. 拉过右下角：上限是「卡片上限减标题栏」；
+        //   3. 拖过分隔条：body 变成纵向 flex 容器，上下两块分配高度，
+        //      列表定高、下半区吃剩余——这样横线拖到哪就跟到哪。
+        body: mainSplit !== null && !configOpen
+          ? {
+            flex: '1 1 auto', minHeight: 0, overflowY: 'auto',
+            display: 'flex', flexDirection: 'column', padding: '4px 0 6px',
+            maxHeight: size.height === null ? 320 : Math.max(160, size.height - HEAD_HEIGHT),
+          }
+          : {
+            overflowY: 'auto', padding: '4px 0 6px',
+            maxHeight: size.height === null ? 320 : Math.max(160, size.height - HEAD_HEIGHT),
+          },
         // 四列：色条 / 名称 / 本分钟消耗 / 余额（余额下方叠当日累计）。
         // 消耗与余额分成两列，数字不再挤在同一格里——量级差很大时
         // （1352 余额 vs −1.0 消耗）挤在一列会读成一串。
@@ -2658,7 +2668,6 @@ window.__ModuleLoader__.load({
               h('span', { style: { ...style.meta, marginLeft: 'auto' } }, t('wbUnavailable'))))
         }
         const toggle = () => {
-          resetAutoHeight()
           setWbOpen(open => {
             const next = !open
             try { window.localStorage?.setItem(WB_OPEN_KEY, next ? '1' : '0') } catch { /* 存储不可用 */ }
@@ -2708,7 +2717,6 @@ window.__ModuleLoader__.load({
       // 这类汇总会被一个口径完全不同的上游污染。
       const beichenSection = beichenBalance === null || hiddenSections.has('beichen') ? null : (() => {
         const toggle = () => {
-          resetAutoHeight()
           setBeichenOpen(open => {
             const next = !open
             try { window.localStorage?.setItem(BEICHEN_OPEN_KEY, next ? '1' : '0') } catch { /* 存储不可用 */ }
@@ -2884,7 +2892,6 @@ window.__ModuleLoader__.load({
       })()
       const codexSection = codex === null || codex.available === false || hiddenSections.has('codex') ? null : (() => {
         const toggle = () => {
-          resetAutoHeight()
           setCodexOpen(open => {
             const next = !open
             try { window.localStorage?.setItem(CODEX_OPEN_KEY, next ? '1' : '0') } catch { /* 存储不可用 */ }
@@ -3085,7 +3092,6 @@ window.__ModuleLoader__.load({
           return line.join('\n')
         })()
         const toggle = () => {
-          resetAutoHeight()
           spec.setOpen(open => {
             const next = !open
             try { window.localStorage?.setItem(spec.openKey, next ? '1' : '0') } catch { /* 存储不可用 */ }
@@ -3199,7 +3205,7 @@ window.__ModuleLoader__.load({
       const ofmSection = ofmTokens === null || ofmTokens.available === false || hiddenSections.has('ofm') ? null
         : h('div', { style: { ...style.sectionWrap }, className: 'ofm-section', 'data-ofm-credit-watch-ofm': 'section' },
           h('div', {
-            style: style.wbHead, className: 'ofm-head', onClick: () => { resetAutoHeight(); setOfmOpen(open => !open) }, role: 'button',
+            style: style.wbHead, className: 'ofm-head', onClick: () => setOfmOpen(open => !open), role: 'button',
             title: ofmOpen ? t('wbCollapse') : t('wbExpand'),
             'aria-expanded': ofmOpen ? 'true' : 'false',
           },
@@ -3282,13 +3288,22 @@ window.__ModuleLoader__.load({
           },
         }, h('button', {
           type: 'button',
-          onClick: () => setHidden(false),
-          style: {
-            border: 'none', background: 'transparent', cursor: 'pointer', color: 'inherit',
-            padding: '6px 12px', fontSize: 11.5, display: 'flex', alignItems: 'center', gap: 6,
-            whiteSpace: 'nowrap',
+          // 同一个手势兼两件事：拖动改位置，原地松手才展开。小于 3px 的位移
+          // 不算拖动（见 onPointerMove），所以点一下照样能展开。
+          onPointerDown,
+          onPointerMove,
+          onPointerUp,
+          onClick: () => {
+            // 刚拖完的那次松手会补一个 click，别顺手把窗口展开。
+            if (dragMoved.current) { dragMoved.current = false; return }
+            setHidden(false)
           },
-          title: t('expand'),
+          style: {
+            border: 'none', background: 'transparent', cursor: 'grab', color: 'inherit',
+            padding: '6px 12px', fontSize: 11.5, display: 'flex', alignItems: 'center', gap: 6,
+            whiteSpace: 'nowrap', touchAction: 'none',
+          },
+          title: t('pillDragHint'),
         },
         h('span', { style: { fontWeight: 600 } }, pillLabel),
         h('span', { style: { fontVariantNumeric: 'tabular-nums' }, 'data-ofm-credit-watch-pill': 'value' }, pillText)))
@@ -3350,28 +3365,15 @@ window.__ModuleLoader__.load({
             onPointerDown: event => event.stopPropagation(),
             onClick: event => {
               event.stopPropagation()
-              // 打开配置时若窗口是收起的，先展开，否则勾选面板会看不见。
-              setConfigOpen(open => { const next = !open; if (next) setCollapsed(false); return next })
+              setConfigOpen(open => !open)
             },
           }, '⚙'),
-          h('button', {
-            type: 'button', style: style.iconBtn, title: collapsed ? t('expand') : t('collapse'),
-            onPointerDown: event => event.stopPropagation(),
-            onClick: event => {
-              event.stopPropagation()
-              setCollapsed(value => {
-                const next = !value
-                try { window.localStorage?.setItem(COLLAPSE_KEY, next ? '1' : '0') } catch { /* 存储不可用 */ }
-                return next
-              })
-            },
-          }, collapsed ? '▸' : '▾'),
           h('button', {
             type: 'button', style: style.iconBtn, title: t('close'),
             onPointerDown: event => event.stopPropagation(),
             onClick: event => { event.stopPropagation(); setHidden(true) },
           }, '✕')),
-        collapsed ? null : h('div', { style: style.body, 'data-ofm-credit-watch-body': 'true' },
+        h('div', { style: style.body, 'data-ofm-credit-watch-body': 'true' },
           // 统计视图：整块替换掉渠道列表与 WorkBuddy 分区。
           view === 'stats' ? statsSection
           // 设置视图：同样整块独占。勾选表本身就是「哪些渠道要显示」的清单，
