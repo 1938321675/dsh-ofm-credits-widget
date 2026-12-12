@@ -766,12 +766,14 @@ check('configOpen 为 true 时显示配置面板',
 
   check('没拖过时用默认宽度', panelOf({}).props.style.width, 340)
   check('没拖过时高度自适应', panelOf({}).props.style.height, 'auto')
-  check('没拖过时没有高度上限', panelOf({}).props.style.maxHeight, 'none')
-  // 拉出来的高度是上限，不是固定值：内容变少时卡片跟着缩，底下不留空白。
+  // 上限只取决于「卡片顶部到视口底部」的余量：视口 800、top 88、留 16 的缝，
+  // 得 696。内容少时按内容长，内容多时长到屏幕底边为止。
+  check('上限是屏幕剩余高度', panelOf({}).props.style.maxHeight, 696)
+  // 尺寸状态里的旧高度值（历史拖动遗留）不再影响上限——那正是内容被截断的来源。
   const sized = panelOf({ [IDX.size]: { width: 480, height: 320 } }).props.style
   check('尺寸状态落到宽度', sized.width, 480)
-  check('拉过之后高度仍是自适应', sized.height, 'auto')
-  check('拉出来的高度当作上限', sized.maxHeight, 320)
+  check('高度仍自适应', sized.height, 'auto')
+  check('旧高度值不影响上限', sized.maxHeight, 696)
 
   check('只调宽度时高度仍自适应',
     panelOf({ [IDX.size]: { width: 480, height: null } }).props.style.height, 'auto')
@@ -993,10 +995,12 @@ check('configOpen 为 true 时显示配置面板',
     [IDX.size]: { width: 340, height: null }, [IDX.ofmTokens]: ofmReading,
   })
   const autoBody = flatten(auto).find(node => node.props?.["data-ofm-credit-watch-body"] !== undefined)
-  check("自适应时内容区封顶 320px", autoBody?.props.style.maxHeight, 320)
+  // 内容区上限跟着面板走：696 - 标题栏 48 = 648。不再有 320 那道硬上限，
+  // 否则内容会被截在 320 处，表现为「下半截被切掉」。
+  check("自适应时内容区上限跟着面板", autoBody?.props.style.maxHeight, 648)
   check("自适应时内容区自身滚动", autoBody?.props.style.overflowY, "auto")
 
-  // 拉过右下角之后内容区跟着放宽上限：600 - 标题栏 48。
+  // 存储里残留的旧高度值同样不影响内容区上限。
   // 关键是不能没有上限——「height:auto + max-height」下 flex 子项不会被压缩，
   // 内容区一旦不限高，超出的部分就被卡片的 overflow:hidden 直接裁掉。
   const fixed = render({
@@ -1004,20 +1008,20 @@ check('configOpen 为 true 时显示配置面板',
     [IDX.size]: { width: 340, height: 600 }, [IDX.ofmTokens]: ofmReading,
   })
   const fixedBody = flatten(fixed).find(node => node.props?.["data-ofm-credit-watch-body"] !== undefined)
-  check("有高度上限时内容区上限跟着放宽", fixedBody?.props.style.maxHeight, 552)
-  check("有高度上限时内容区自身滚动", fixedBody?.props.style.overflowY, "auto")
+  check("旧高度值不影响内容区上限", fixedBody?.props.style.maxHeight, 648)
+  check("旧高度值不影响内容区上限时内容区自身滚动", fixedBody?.props.style.overflowY, "auto")
   store.delete("ofm-credit-watch.size")
 }
 
-// ── 14b. 拉过高度之后内容变少，卡片不该留空白 ────────────────────────────
+// ── 14b. 内容变少时卡片不该留空白 ────────────────────────────────────────
 // 回归测试。尺寸曾经被当成固定高度写进 style，于是只剩三行内容时卡片底部
 // 还占着当初拉出来的那一整块，看起来像一片空白。现在高度一律 auto，
-// 拉出来的那个数只作 maxHeight 约束。
+// 上限只由视口决定，存储里的旧值一律忽略。
 {
   const panelOf = overrides => flatten(render(overrides))
     .find(node => node.props?.['data-ofm-credit-watch'] === 'panel')
 
-  // 拉过 900 高、但大栏都收起：卡片仍按内容算高，只是不得超过 900。
+  // 存储里残留 900 的旧高度，但大栏都收起：卡片按内容算高，上限仍是视口余量。
   const allCollapsed = {
     [IDX.rows]: fullRows(), [IDX.hiddenIds]: new Set(),
     [IDX.wbRows]: wbRows(), [IDX.wbConnected]: true, [IDX.wbOpen]: false,
@@ -1028,7 +1032,7 @@ check('configOpen 为 true 时显示配置面板',
   }
   const style = panelOf(allCollapsed).props.style
   check('内容变少时卡片高度跟着内容', style.height, 'auto')
-  check('拉出来的高度只作上限', style.maxHeight, 900)
+  check('旧高度值不影响上限', style.maxHeight, 696)
   // 内容区不会因为上限而撑开：仍按自身内容算高。
   check('内容区不按上限撑高', panelOf(allCollapsed).props.style.minHeight, undefined)
 
@@ -1064,15 +1068,13 @@ check('configOpen 为 true 时显示配置面板',
   check('统计页内容区可滚动', stats?.props.style.overflowY, 'auto')
   check('统计页内容区有上限', Number.isFinite(stats?.props.style.maxHeight), true)
 
-  // 拉过高度之后上限跟着放宽，但依然存在。
-  const tall = bodyOf({ ...base, [IDX.view]: 'stats', [IDX.size]: { width: 340, height: 700 } })
-  check('拉高后内容区上限放宽', tall?.props.style.maxHeight, 652)
-  check('拉高后内容区仍可滚动', tall?.props.style.overflowY, 'auto')
-
-  // 没拉过高度时上限是 320，与默认观感一致。
-  check('默认上限 320', bodyOf(base)?.props.style.maxHeight, 320)
-  // 上限不会小于一个可用下限，避免拉到极矮时内容区塌成 0。
-  check('极矮时上限保底', bodyOf({ ...base, [IDX.size]: { width: 340, height: 130 } })?.props.style.maxHeight, 160)
+  // 上限是屏幕剩余高度减标题栏（696 - 48 = 648），不再是写死的 320——
+  // 那样内容会被截在中途。存储里的旧高度值也不参与。
+  check('上限跟着屏幕剩余高度', bodyOf(base)?.props.style.maxHeight, 648)
+  const stale = bodyOf({ ...base, [IDX.size]: { width: 340, height: 700 } })
+  check('旧高度值不影响上限', stale?.props.style.maxHeight, 648)
+  const tiny = bodyOf({ ...base, [IDX.size]: { width: 340, height: 130 } })
+  check('旧高度值极矮时同样不影响上限', tiny?.props.style.maxHeight, 648)
 }
 
 // ── GPT 订阅栏悬浮提示：不展开也能看到重置时刻 ─────────────────────────────
@@ -1169,10 +1171,9 @@ check('configOpen 为 true 时显示配置面板',
   check('英文界面的采样行', enLines[4], 'sampled at today 10:33, refreshed every minute')
 }
 
-// ── 13. 端到端：拖上边动的必须是上边界 ───────────────────────────────────
-// 回归测试。位置状态曾经只手拼了 relRight、丢掉 anchor.top，于是拉上边表现
-// 成"下边界下移"：高度变大了，上边界却留在原地。这里驱动真的
-// onPointerDown / onPointerMove，直接看状态落到了哪儿。
+// ── 13. 端到端：拖上边只改位置，不改高度 ─────────────────────────────────
+// 高度现在完全随内容，拖上边不再把卡片拉高：纵向位移转成移动位置会让人
+// 误解，所以含 n 的方向不动 top。但位置与宽度仍要正确落盘到 DOM。
 {
   const fakeRoot = {
     style: {},
@@ -1196,23 +1197,20 @@ check('configOpen 为 true 时显示配置面板',
   topHandle.props.onPointerDown(base)
   topHandle.props.onPointerMove({ clientX: 900, clientY: 60 })   // 往上拖 40
 
-  check('拖上边：上边界跟着走', hooks[IDX.pos].top, 60)
-  check('拖上边：高度随之变大', hooks[IDX.size].height, 360)
+  check('拖上边：上边界保持不动', hooks[IDX.pos].top, 100)
+  check('拖上边：高度仍是自适应', hooks[IDX.size].height, null)
   check('拖上边：右边界留在原地', hooks[IDX.pos].relRight, 40)
   check('拖上边：宽度不变', hooks[IDX.size].width, 340)
 
-  // 直接改 DOM 的那一份也要同步写上 top。只写 height 会留下"高度已变、
-  // 上边界未变"的中间态，拖动时看起来就是下边界跟着上边界一起动。
-  check('拖上边：DOM 上边界同步写下去', fakeRoot.style.top, '60px')
-  // 拖出来的是上限：DOM 高度仍是 auto，约束落在 maxHeight 上。
+  check('拖上边：DOM 上边界保持不动', fakeRoot.style.top, '100px')
   check('拖上边：DOM 高度保持自适应', fakeRoot.style.height, 'auto')
-  check('拖上边：DOM 上限同步写下去', fakeRoot.style.maxHeight, '360px')
+  // 上限只由视口决定：800 - top 100 - 16 = 684。
+  check('拖上边：DOM 上限按视口算', fakeRoot.style.maxHeight, '684px')
 
-  // 位置与尺寸都已落盘：重开一次应当从 localStorage 读回同一份。
+  // 位置与宽度都已落盘：重开一次应当从 localStorage 读回同一份。
   const reopened = flatten(render({}))
     .find(node => node.props?.['data-ofm-credit-watch'] === 'panel')
-  check('重开后：卡片停在上边界 60', reopened.props.style.top, 60)
-  check('重开后：高度上限仍是 360', reopened.props.style.maxHeight, 360)
+  check('重开后：卡片停在 top 100', reopened.props.style.top, 100)
   check('重开后：高度仍自适应', reopened.props.style.height, 'auto')
 
   // 同一模式的第二处：拖标题栏时两个方向也要一起写进 DOM，
@@ -1268,14 +1266,13 @@ check('configOpen 为 true 时显示配置面板',
   store.set('ofm-credit-watch.size', JSON.stringify({ width: 340, height: 320 }))
   try {
     const tree = render({ [IDX.rows]: fullRows() })
-    check('高度上限落到卡片上', tree.props.style.maxHeight, 320)
+    // 存储里的旧高度值被忽略：上限按视口余量算（800 - 88 - 16 = 696）。
+    check('旧高度值不影响卡片上限', tree.props.style.maxHeight, 696)
     check('卡片高度仍是自适应', tree.props.style.height, 'auto')
     effects.find(fn => String(fn).includes("window.addEventListener('resize'"))()
     listeners.resize()
-    // 视口高度桩件是 800：320 高、top 88，仍在界内，上限不该被改动。
-    check('窗口尺寸变化保留原上限', hooks[IDX.size].height, 320)
-    check('窗口尺寸变化后上限同步到 DOM', root.style.maxHeight, '320px')
     check('窗口尺寸变化后高度仍自适应', root.style.height, 'auto')
+    check('窗口尺寸变化后上限按视口算', root.style.maxHeight, '696px')
   } finally {
     effectCapture = null
     document.querySelector = originalQuery

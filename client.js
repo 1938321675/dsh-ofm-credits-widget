@@ -762,11 +762,32 @@ window.__ModuleLoader__.load({
       return { maxWidth: vw - SIZE_MARGIN, maxHeight: vh - anchor - SIZE_MARGIN }
     }
 
-    /** 读尺寸。没存过就是默认宽度 + 高度自适应——升级后外观与旧版一致。 */
+    /**
+     * 卡片顶部以下还剩多少可用高度。
+     *
+     * 内容自适应时面板的高度上限就取它：内容少时卡片按实际内容长，内容多时
+     * 长到视口底部为止，再多才在内容区滚动。留 SIZE_MARGIN 是为了右下角的
+     * 缩放热区始终在屏幕里，抓得回来。
+     */
+    function viewportRoom(top) {
+      const vh = typeof window.innerHeight === 'number' ? window.innerHeight : 800
+      const anchor = Number.isFinite(top) ? Math.max(0, top) : 0
+      return Math.max(MIN_HEIGHT, vh - anchor - SIZE_MARGIN)
+    }
+
+    /**
+     * 读尺寸。
+     *
+     * 只读宽度，高度一律返回 null（随内容）。旧版本允许拖出固定高度并存在
+     * localStorage 里，那个值会一直截断内容——升级后必须无视它，否则用户
+     * 无论怎么刷新都还是被切掉。
+     */
     function loadSize() {
       try {
         const raw = JSON.parse(window.localStorage?.getItem(SIZE_KEY) ?? 'null')
-        if (raw !== null && typeof raw === 'object') return clampSize(raw, sizeLimits())
+        if (raw !== null && typeof raw === 'object') {
+          return { ...clampSize({ width: raw.width, height: null }, sizeLimits()), height: null }
+        }
       } catch { /* 存储不可用 */ }
       return { width: PANEL_WIDTH, height: null }
     }
@@ -1354,24 +1375,22 @@ window.__ModuleLoader__.load({
        *
        * 拖动时每帧都走这里：一边落盘，一边直接改 DOM——等下一次 render 才生效
        * 会迟一帧，手感上就是"粘不住"。`anchor` 是这一帧算出来的左上角：
-       * 右边界换算成「距视口右边多少」，上边界直接写回 `top`。两个方向都写，
-       * 八个方向才能在拖自己那条边时真的移动它。
+       * 右边界换算成「距视口右边多少」，上边界直接写回 `top`。
        *
-       * 尺寸夹取交给调用方（拖拽走 resizeFromDrag、视口变化走 clampSize）：
-       * 在这里再夹一次会覆盖掉"对边固定"的结果，把卡片推走。
+       * 高度不参与：卡片高度一律随内容，上限由视口决定。拖手柄只改宽度，
+       * 纵向拖动当作移动位置处理（见 resizeHandlers 的 dragTop）。
        */
       const persistSize = useCallback((next, anchor) => {
         const vw = typeof window.innerWidth === 'number' ? window.innerWidth : 1280
-        setSize(next)
-        saveSize(next)
+        const settled = { width: next.width, height: null }
+        setSize(settled)
+        saveSize(settled)
         const left = Math.min(Math.max(0, anchor?.left ?? 0), Math.max(0, vw - next.width))
         const top = Number.isFinite(anchor?.top) ? Math.max(0, Math.round(anchor.top)) : null
         setPos(prev => {
           const merged = {
             ...prev,
             relRight: relRightFor(left, next.width, vw),
-            // 上面那条边也要写回：拖上边时高度变大、上边界同时上移，只更新
-            // relRight 会让上边界留在原地，看起来就成了"拉上边动下边"。
             top: top === null ? prev.top : top,
           }
           try { window.localStorage?.setItem(POS_KEY, JSON.stringify(merged)) } catch { /* 存储不可用 */ }
@@ -1380,10 +1399,9 @@ window.__ModuleLoader__.load({
         const root = document.querySelector('[data-ofm-credit-watch="panel"]')
         if (root) {
           root.style.width = `${next.width}px`
-          // 高度始终自适应：拖出来的高度只当上限，内容变少时卡片跟着缩，
-          // 不会在底下留一片空白。上限为空表示「随内容长」，没有约束。
+          // 高度自适应：上限取「顶部到视口底部」的余量。
           root.style.height = 'auto'
-          root.style.maxHeight = next.height === null ? 'none' : `${next.height}px`
+          root.style.maxHeight = `${viewportRoom(top === null ? 0 : top)}px`
           root.style.left = `${left}px`
           // 上边界同样要同步写。高度立刻变了、上边界还在等重渲染时，中间态
           // 就是"新高度 + 旧上边界"，底边被推出去；pointermove 属于 continuous
@@ -1711,11 +1729,10 @@ window.__ModuleLoader__.load({
           if (!root) return
           const vw = typeof window.innerWidth === 'number' ? window.innerWidth : 1280
           const vh = typeof window.innerHeight === 'number' ? window.innerHeight : 800
-          // 视口变小：先把尺寸夹回可用范围，再按原来的右边距贴回去。
-          const settled = clampSize(size, sizeLimits(pos.top))
-          const top = settled.height === null
-            ? pos.top
-            : Math.max(0, Math.min(pos.top, vh - settled.height - SIZE_MARGIN))
+          // 视口变小：宽度夹回可用范围，顶部也拉回屏幕内，再按原来的右边距贴回去。
+          // 高度不参与——它由上限定，重渲染后自然跟着视口走。
+          const settled = clampSize({ width: size.width, height: null }, sizeLimits(pos.top))
+          const top = Math.max(0, Math.min(pos.top, vh - MIN_HEIGHT - SIZE_MARGIN))
           persistSize(settled, { left: leftOf(pos, vw, settled.width), top })
         }
         window.addEventListener('resize', onResize)
@@ -1772,6 +1789,10 @@ window.__ModuleLoader__.load({
       // ── 缩放：八个方向共用一套 ──────────────────────────────────────────
       // 与拖动共用 pointer 事件与指针捕获，差别只有方向串。按下时把四条边界
       // 记成基准：拖动中每帧都会重渲染，用实时值当基准会把位移叠加进去。
+      //
+      // 高度不参与缩放：卡片高度一律随内容。拖上下边与四角时，纵向位移改成
+      // 移动卡片位置（上边固定语义无法保留，因为高度不是自由变量），横向
+      // 仍照常改宽度。
       const resize = useRef(null)
       const resizeHandlers = dir => ({
         onPointerDown: event => {
@@ -1781,11 +1802,10 @@ window.__ModuleLoader__.load({
           if (root === null || root === undefined) return
           const rect = root.getBoundingClientRect()
           resize.current = {
-            mode: dir,
+            dir,
             startX: event.clientX,
             startY: event.clientY,
             rect: { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom },
-            fixedHeight: size.height,
           }
           try { target.setPointerCapture?.(event.pointerId) } catch { /* 非指针环境 */ }
           event.preventDefault()
@@ -1796,15 +1816,17 @@ window.__ModuleLoader__.load({
           if (state === null) return
           const vw = typeof window.innerWidth === 'number' ? window.innerWidth : 1280
           const vh = typeof window.innerHeight === 'number' ? window.innerHeight : 800
+          const dx = event.clientX - state.startX
+          const dy = event.clientY - state.startY
           const moved = resizeFromDrag(
-            state.rect, state.mode,
-            event.clientX - state.startX, event.clientY - state.startY,
+            state.rect, state.dir, dx, dy,
             { maxRight: vw - SIZE_MARGIN, maxBottom: vh - SIZE_MARGIN })
-          persistSize({
-            width: moved.width,
-            // 没碰纵向就保持原来的高度语义：该自适应还自适应。
-            height: moved.vertical ? moved.height : state.fixedHeight,
-          }, { left: moved.left, top: moved.top })
+          // 纵向：只有含 s（拖下边）才把卡片往下移，语义像拖动；含 n 时不动，
+          // 因为高度不跟着变，往上移动会让整张卡片跳走。
+          const nextTop = state.dir.includes('s')
+            ? Math.max(0, Math.min(state.rect.top + dy, Math.max(0, vh - MIN_HEIGHT - SIZE_MARGIN)))
+            : state.rect.top
+          persistSize({ width: moved.width }, { left: moved.left, top: nextTop })
         },
         onPointerUp: event => {
           if (resize.current === null) return
@@ -1859,16 +1881,24 @@ window.__ModuleLoader__.load({
       }
       /** 余量档位：与百分比数字同一套阈值（≤10 红、≤25 黄）。 */
       const barTone = percent => BAR_TONE[percent <= 10 ? 'danger' : percent <= 25 ? 'warn' : 'ok']
+      /**
+       * 卡片的高度上限。
+       *
+       * 只取决于「卡片顶部到视口底部还剩多少」：内容少时卡片按内容长，
+       * 内容多时长到屏幕底边为止，再多才在内容区滚动。高度不再受任何
+       * 手动拖出来的值影响——那正是内容被截断的来源。
+       */
+      const panelMaxHeight = viewportRoom(pos.top)
       const style = {
         panel: {
           position: 'fixed',
           left: leftOf(pos, typeof window.innerWidth === 'number' ? window.innerWidth : 1280, size.width),
           top: pos.top,
           width: size.width,
-          // 高度始终随内容：拖出来的高度是上限，不是固定值。内容变少时
-          // 卡片跟着缩，下方不会留一片空白。
+          // 高度始终随内容：卡片跟着内容长，下方不会留空白；到上面那个上限
+          // 才停住，再多由内容区自己滚。
           height: 'auto',
-          maxHeight: size.height === null ? 'none' : size.height,
+          maxHeight: panelMaxHeight,
           // 纵向 flex：内容超出上限时让内容区吃掉剩余空间、自己滚动。
           display: 'flex',
           flexDirection: 'column',
@@ -1910,15 +1940,12 @@ window.__ModuleLoader__.load({
         // 内容区高度上限。
         //
         // 面板是「height:auto + max-height」，这种组合下 flex 子项**不会**被
-        // 压缩：body 会按内容长到自然高度，自身 overflowY 不触发，超出的部分
-        // 被 panel 的 overflow:hidden 直接裁掉（表现为下半区内容凭空消失）。
-        // 所以这里也按同一个上限夹一次，让该滚的真的滚。
-        //
-        // 没拉过右下角时上限是 320；拉过之后是「卡片上限减标题栏」，
-        // 下限保底 160，免得拉到极矮时内容区塌成一个点。
+        // 压缩：body 会按内容长到自然高度，自身 overflowY 不触发。所以上限要
+        // 跟着面板走——减掉标题栏，内容再多也让卡片先长到面板上限，之后才滚。
+        // 只留标题栏那么多余量，就能撑满整张卡片。
         body: {
           overflowY: 'auto', padding: '4px 0 6px',
-          maxHeight: size.height === null ? 320 : Math.max(160, size.height - HEAD_HEIGHT),
+          maxHeight: Math.max(160, panelMaxHeight - HEAD_HEIGHT),
         },
         // 四列：色条 / 名称 / 本分钟消耗 / 余额（余额下方叠当日累计）。
         // 消耗与余额分成两列，数字不再挤在同一格里——量级差很大时
@@ -3230,7 +3257,7 @@ window.__ModuleLoader__.load({
       fetchWorkBuddyRegion, normalizeWorkBuddy, MAX_CONCURRENCY, HIDDEN_POLL_MS, STALE_ROW_MS, WB_POLL_MS,
       formatAmount, unitOf, toneOf, expireOf, tooltipOf, normalizeTotals,
       accumulateLocal, loadLocalDaily, loadPos, leftOf, localDate, round2,
-      loadSize, saveSize, clampSize, relRightFor, sizeLimits, resizeFromDrag,
+      loadSize, saveSize, clampSize, relRightFor, sizeLimits, viewportRoom, resizeFromDrag,
       SIZE_KEY, MIN_WIDTH, MIN_HEIGHT, HANDLES, CURSOR_BY_DIR,
       PRIMARY_KEY, PRIMARY_KEYS, SECTION_LABEL, normalizePrimary,
     }

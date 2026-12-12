@@ -476,19 +476,29 @@ check('normalizeTotals 保留两位', t.normalizeTotals({ a: 1.23456 }), { a: 1.
   check('宽度变化后左边界不动', t.leftOf({ relRight, top: 0 }, 1280, 480), 100)
   check('relRightFor 不会算成负数', t.relRightFor(1270, 480, 1280), 0)
 
+  // 没拖过右下角时，卡片上限取「顶部到视口底部」的余量：
+  // 视口 800、top 88、留 16 的缝，得 696。内容少时按内容长，多时长到屏幕底边。
+  check('viewportRoom 减去顶部与留缝', t.viewportRoom(88), 696)
+  check('viewportRoom 顶部贴边时用整屏', t.viewportRoom(0), 784)
+  // 顶部很低（卡片被拖到屏幕底端）时保底一个可用高度，不会算出 0 或负数。
+  check('viewportRoom 保底', t.viewportRoom(2000), t.MIN_HEIGHT)
+  check('viewportRoom 脏 top 当 0 处理', t.viewportRoom(NaN), 784)
+
   t.saveSize({ width: 420, height: null })
   check('saveSize 之后 loadSize 读回同一份', t.loadSize(), { width: 420, height: null })
 
+  // 存储里的旧高度值一律忽略：高度随内容，读出来恒为 null。
+  // 旧版本允许拖出固定高度，那个值会一直截断内容，必须无视它。
   global.window.localStorage.setItem(t.SIZE_KEY, JSON.stringify({ width: 460, height: 280 }))
-  check('loadSize 读回已存的宽高', t.loadSize(), { width: 460, height: 280 })
+  check('loadSize 读回宽度、高度恒为 null', t.loadSize(), { width: 460, height: null })
 
   global.window.localStorage.setItem(t.SIZE_KEY, '不是 JSON')
   check('坏尺寸回落到默认值', t.loadSize(), { width: 340, height: null })
 
-  // 换到小窗口：存进去的超大尺寸必须夹回视口内，否则手柄会跑到屏幕外抓不回来。
+  // 换到小窗口：存进去的超大宽度必须夹回视口内，否则手柄会跑到屏幕外抓不回来。
   global.window.innerWidth = 900
   global.window.localStorage.setItem(t.SIZE_KEY, JSON.stringify({ width: 5000, height: 5000 }))
-  check('loadSize 把超出视口的尺寸夹回来', t.loadSize(), { width: 900 - 16, height: 800 - 16 })
+  check('loadSize 把超出视口的宽度夹回来', t.loadSize(), { width: 900 - 16, height: null })
   global.window.innerWidth = 1280
   global.window.localStorage._data.delete(t.SIZE_KEY)
 }
