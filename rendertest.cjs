@@ -192,6 +192,8 @@ const IDX = {
   view: 20, usage: 21, usageDate: 22, statsSplit: 23, mainSplit: 24,
   // 北辰 API 及后续大栏：声明在所有 useState 之后，下标依次排开。
   beichen: 25, codex: 26, ofmTokens: 27, agy: 28, hiddenSections: 29, codexOpen: 30, beichenOpen: 31, ofmOpen: 32, agyOpen: 33, claudeOpen: 34,
+  // 主订阅：接在最后一栏的折叠状态之后。
+  primary: 35,
 }
 
 /** WorkBuddy 分区节点。 */
@@ -804,6 +806,92 @@ check('收起时不显示配置面板',
   // 隐藏态只留一个小胶囊，没有可拉的边。
   check('隐藏态不渲染手柄',
     nodes({ [IDX.hidden]: true }).filter(node => node.props?.['data-ofm-credit-watch-handle'] !== undefined).length, 0)
+}
+
+// ── 12b. 主订阅：收起后的小胶囊显示哪一项读数 ────────────────────────────
+// 设置里选中哪一项，胶囊就只给那一项：额度类给 5h / 1w 百分比，积分与
+// 余额给一个数。没选（空串）沿用升级前的「所有渠道余额合计」。
+{
+  const pillOf = overrides => flatten(render(overrides)).find(node =>
+    node.props !== undefined && node.props['data-ofm-credit-watch'] === 'pill')
+  const pillText = overrides => allText(pillOf(overrides)).join(' ')
+
+  const base = {
+    [IDX.hidden]: true,
+    [IDX.rows]: fullRows(), [IDX.hiddenIds]: new Set(), [IDX.hiddenSections]: new Set(),
+  }
+
+  // 没选主订阅：合计所有渠道余额，标签沿用「积分」。
+  check('没选主订阅时胶囊给渠道合计', pillText(base), '积分 9550')
+
+  // OFM：合计余额，标签改成 OFM。
+  check('主订阅选 OFM 时给渠道合计并标 OFM',
+    pillText({ ...base, [IDX.primary]: 'ofm' }), 'OFM 9550')
+
+  // WorkBuddy：给所有账号的剩余积分合计（1200 + 88）。
+  check('主订阅选 WorkBuddy 时给积分合计',
+    pillText({ ...base, [IDX.primary]: 'workbuddy', [IDX.wbRows]: wbRows(), [IDX.wbConnected]: true }), 'WB 1288')
+
+  // 北辰：给美元余额，保留两位。
+  check('主订阅选北辰时给余额',
+    pillText({ ...base, [IDX.primary]: 'beichen', [IDX.beichen]: beichenReading }), '北辰 $0.58')
+
+  // GPT 订阅：两个窗口的剩余百分比。
+  check('主订阅选 GPT 订阅时给 5h 与 1w',
+    pillText({ ...base, [IDX.primary]: 'codex', [IDX.codex]: codexReading }), 'GPT 5h 63% · 1w 94%')
+
+  // 没装对应插件时给占位，不显示上一次别的订阅的数。
+  check('没装 GPT 订阅时胶囊给占位',
+    pillText({ ...base, [IDX.primary]: 'codex', [IDX.codex]: null }), 'GPT —')
+  check('没装北辰时胶囊给占位',
+    pillText({ ...base, [IDX.primary]: 'beichen', [IDX.beichen]: null }), '北辰 —')
+
+  // Gemini / Claude 各取自己的模型族：同一个账号池、两组不同的百分比。
+  const agyPill = {
+    available: true, activeId: 'acc_a', stale: false, sampledAt: Date.now(),
+    accounts: [{
+      id: 'acc_a', alias: 'primary', email: 'a@example.com', planTier: 'pro',
+      families: [
+        { family: 'google', label: 'Gemini', fiveHour: 80, weekly: 95 },
+        { family: 'anthropic', label: 'Claude', fiveHour: 97, weekly: 99 },
+      ],
+    }],
+  }
+  check('主订阅选 Gemini 时给 Gemini 的两个窗口',
+    pillText({ ...base, [IDX.primary]: 'agy', [IDX.agy]: agyPill }), 'Gemini 5h 80% · 1w 95%')
+  check('主订阅选 Claude 时给 Claude 的两个窗口',
+    pillText({ ...base, [IDX.primary]: 'claude', [IDX.agy]: agyPill }), 'Claude 5h 97% · 1w 99%')
+  check('快照过期时胶囊提示过期而不是显示旧百分比',
+    pillText({ ...base, [IDX.primary]: 'agy', [IDX.agy]: { ...agyPill, stale: true } }),
+    'Gemini ' + t.DICT.zh.agyStale)
+  // 单个窗口翻过重置点时只清掉那一个。
+  const halfExpired = {
+    ...agyPill,
+    accounts: [{
+      ...agyPill.accounts[0],
+      families: [{ family: 'google', label: 'Gemini', fiveHour: 80, fiveHourExpired: true, weekly: 95 }],
+    }],
+  }
+  check('单窗口失效时胶囊只留还有效的那一个',
+    pillText({ ...base, [IDX.primary]: 'agy', [IDX.agy]: halfExpired }), 'Gemini 1w 95%')
+
+  // 设置面板里能改主订阅，并且落到 localStorage。
+  store.delete('ofm-credit-watch.primary')
+  const pane = render({ [IDX.rows]: fullRows(), [IDX.hiddenIds]: new Set(), [IDX.configOpen]: true })
+  const options = flatten(pane).filter(node => node.props?.['data-primary'] !== undefined)
+  check('设置面板列出全部主订阅选项', options.map(node => node.props['data-primary']),
+    ['all', 'workbuddy', 'ofm', 'beichen', 'codex', 'agy', 'claude'])
+  check('没选时「全部渠道合计」默认选中',
+    options.find(node => node.props['data-primary'] === 'all').props['data-checked'], 'true')
+  const codexOption = options.find(node => node.props['data-primary'] === 'codex')
+  codexOption.props.onClick({ stopPropagation() {} })
+  check('点选主订阅后落到状态', hooks[IDX.primary], 'codex')
+  check('点选主订阅后写入 localStorage', store.get('ofm-credit-watch.primary'), 'codex')
+  // 存储里坏值收敛回「全部渠道合计」，不让胶囊变成空标签。
+  store.set('ofm-credit-watch.primary', 'nope')
+  check('存储里的非法主订阅退回合计',
+    pillText({ ...base }), '积分 9550')
+  store.delete('ofm-credit-watch.primary')
 }
 
 // ── 14. 大栏折叠/展开把固定高度重置为自适应 ──────────────────────────────

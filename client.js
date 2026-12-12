@@ -75,6 +75,8 @@ window.__ModuleLoader__.load({
     /** 被用户隐藏的渠道 id 列表持久化键。存「隐藏」而不是「显示」：
      *  新版本 OFM 若新增渠道，它会默认显示出来，而不是悄悄消失。 */
     const HIDDEN_KEY = 'ofm-credit-watch.hiddenChannels'
+    /** 主订阅持久化键：收起成小胶囊时显示哪一栏的读数。空串表示所有渠道合计。 */
+    const PRIMARY_KEY = 'ofm-credit-watch.primary'
     /** Host 不可用时，当日累计的本地兜底账本键。 */
     const LOCAL_DAILY_KEY = 'ofm-credit-watch.daily'
     /** 可隐藏大栏的持久化键：北辰 / GPT 订阅 / OFM 模型 / WorkBuddy。 */
@@ -310,6 +312,15 @@ window.__ModuleLoader__.load({
         ofmName: 'OFM 模型',
         ofmTokensEmpty: '今天还没有调用',
         ofmCalls: '{count} 次调用',
+        primaryTitle: '主订阅',
+        primaryHint: '收起成小胶囊后只显示这一项的剩余读数。',
+        primaryAll: '全部渠道合计',
+        primaryShortOfm: 'OFM',
+        primaryShortWb: 'WB',
+        primaryShortBeichen: '北辰',
+        primaryShortCodex: 'GPT',
+        primaryShortAgy: 'Gemini',
+        primaryShortClaude: 'Claude',
         sectionBeichen: '北辰 API 栏',
         sectionCodex: 'GPT 订阅栏',
         sectionAgy: 'Gemini 订阅栏',
@@ -446,6 +457,15 @@ window.__ModuleLoader__.load({
         ofmName: 'OFM models',
         ofmTokensEmpty: 'No calls today',
         ofmCalls: '{count} calls',
+        primaryTitle: 'Primary subscription',
+        primaryHint: 'The small pill shows this one reading when the window is closed.',
+        primaryAll: 'All channels',
+        primaryShortOfm: 'OFM',
+        primaryShortWb: 'WB',
+        primaryShortBeichen: 'Beichen',
+        primaryShortCodex: 'GPT',
+        primaryShortAgy: 'Gemini',
+        primaryShortClaude: 'Claude',
         sectionBeichen: 'Beichen API section',
         sectionCodex: 'GPT subscription section',
         sectionAgy: 'Gemini subscription section',
@@ -637,6 +657,16 @@ window.__ModuleLoader__.load({
     /** 从 localStorage 读隐藏集合；存储不可用或内容损坏时返回空集合。 */
     /** 大栏隐藏集合：只认六个合法键，其余丢弃。 */
     const HIDDEN_SECTION_KEYS = ['beichen', 'codex', 'agy', 'claude', 'ofm', 'workbuddy']
+    /** 主订阅可选值，空串是「全部渠道合计」（升级前的默认）。顺序即设置面板里的顺序。 */
+    const PRIMARY_KEYS = ['', 'workbuddy', 'ofm', 'beichen', 'codex', 'agy', 'claude']
+    /** 主订阅选项与大栏文案的对应关系：同一个订阅在两处用同一个名字。 */
+    const SECTION_LABEL = {
+      beichen: 'sectionBeichen', codex: 'sectionCodex', agy: 'sectionAgy',
+      claude: 'sectionClaude', ofm: 'sectionOfm', workbuddy: 'sectionWb',
+    }
+    function normalizePrimary(raw) {
+      return PRIMARY_KEYS.includes(raw) ? raw : ''
+    }
     function normalizeHiddenSections(raw) {
       const out = new Set()
       if (Array.isArray(raw)) {
@@ -1351,6 +1381,11 @@ window.__ModuleLoader__.load({
       })
       const [claudeOpen, setClaudeOpen] = useState(() => {
         try { return window.localStorage?.getItem(CLAUDE_OPEN_KEY) === '1' } catch { return false }
+      })
+      // 主订阅：收起成小胶囊时显示哪一项的剩余读数。空串是「全部渠道合计」，
+      // 保持升级前的行为，老用户看到的胶囊与原来一样。
+      const [primary, setPrimary] = useState(() => {
+        try { return normalizePrimary(window.localStorage?.getItem(PRIMARY_KEY)) } catch { return '' }
       })
 
       // 上一轮读数与串行保护：轮询和手动刷新可能重叠，只允许最新一轮落库。
@@ -2302,7 +2337,28 @@ window.__ModuleLoader__.load({
       // 设置面板只保留大栏开关：渠道列表已移除，逐渠道勾选失去意义——
       // 单个渠道的余额与用量都收在「OFM 模型」栏里。
       const configPane = h('div', { style: style.configPane, 'data-ofm-credit-watch-config': 'pane' },
-        h('div', { style: style.configHint }, t('sectionsHint')),
+        // 主订阅排在最前：收起后的小胶囊只显示它，是最常调的一项，
+        // 放在大栏开关之后会被 320px 的内容区裁到滚动区外。
+        h('div', { style: style.configHint }, t('primaryTitle')),
+        h('div', { style: { ...style.configHint, paddingBottom: 4 } }, t('primaryHint')),
+        // 单选：收起成小胶囊后显示哪一项的剩余读数。空串沿用升级前的行为。
+        PRIMARY_KEYS.map(key => {
+          const picked = primary === key
+          return h('button', {
+            key: key === '' ? '__all' : key, type: 'button',
+            style: { ...style.optionButton, opacity: picked ? 1 : 0.7 },
+            'data-primary': key === '' ? 'all' : key,
+            'data-checked': picked ? 'true' : 'false',
+            'aria-pressed': picked ? 'true' : 'false',
+            onClick: () => {
+              setPrimary(key)
+              try { window.localStorage?.setItem(PRIMARY_KEY, key) } catch { /* 存储不可用 */ }
+            },
+          },
+            h('span', { style: { ...style.fakeBox, borderRadius: 999 } }, picked ? '●' : ''),
+            h('span', { style: style.optionName }, key === '' ? t('primaryAll') : t(SECTION_LABEL[key])))
+        }),
+        h('div', { style: { ...style.configHint, marginTop: 8 } }, t('sectionsHint')),
         // 整行是一个 button：切换由 onClick 直接完成，勾选框只做展示。
         // 这条路不经过 label→input 的原生转发，也不依赖原生 change 事件，
         // 因此不受受控 checkbox 的任何浏览器差异影响。
@@ -2954,6 +3010,22 @@ window.__ModuleLoader__.load({
       /** 其余账号的数量：悬浮提示里给个规模，不占标题栏宽度。 */
       const agyOtherCount = agy === null || !Array.isArray(agy.accounts)
         ? 0 : Math.max(0, agy.accounts.length - (agyActiveAccount === null ? 0 : 1))
+      /**
+       * 一个账号在某模型族上的两个窗口读数，已剔掉翻过重置点的窗口。
+       *
+       * 订阅栏与收起后的小胶囊都要这份读数，所以抽成一处：两处各写一遍
+       * 容易出现「栏里 42%、胶囊上 —」这种同一份数据两个答案的情况。
+       */
+      const agyFamilyView = (account, family) => {
+        if (account === null || account === undefined) return null
+        const raw = (account.families ?? []).find(row => row.family === family) ?? null
+        if (raw === null) return null
+        return {
+          ...raw,
+          fiveHour: raw.fiveHourExpired === true ? null : raw.fiveHour,
+          weekly: raw.weeklyExpired === true ? null : raw.weekly,
+        }
+      }
       /** 一行「重置于何时（还有多久）」。labelKey 用来区分是哪个窗口。 */
       const agyWhenText = (ms, labelKey) => Number.isFinite(ms) && ms > now
         ? fill(t(labelKey), { when: whenOf(ms), left: span(ms - now, lang) })
@@ -2973,14 +3045,7 @@ window.__ModuleLoader__.load({
         const tokenTotal = tokenRow === null || tokenRow === undefined
           ? null : (tokenRow.input || 0) + (tokenRow.output || 0) + (tokenRow.cacheRead || 0)
         // 该池子的读数在「当前账号」上的那一行：折叠态标题栏只反映它。
-        const rawFamily = agyStale ? null
-          : agyActiveAccount?.families?.find(row => row.family === spec.family) ?? null
-        // 单窗口失效：只把翻过重置点的那个窗口清掉，另一个照常显示。
-        const activeFamily = rawFamily === null ? null : {
-          ...rawFamily,
-          fiveHour: rawFamily.fiveHourExpired === true ? null : rawFamily.fiveHour,
-          weekly: rawFamily.weeklyExpired === true ? null : rawFamily.weekly,
-        }
+        const activeFamily = agyStale ? null : agyFamilyView(agyActiveAccount, spec.family)
         const summary = (() => {
           if (agyStale) return t('agyStale')
           if (activeFamily === null) return t('agyUnavailable')
@@ -3034,13 +3099,7 @@ window.__ModuleLoader__.load({
          * 免费账号只有周配额，缺的那个窗口画空轨道并显示 —。
          */
         const accountRow = (account, depth, isActive) => {
-          const raw = agyStale
-            ? null : account?.families?.find(row => row.family === spec.family) ?? null
-          const family = raw === null ? null : {
-            ...raw,
-            fiveHour: raw.fiveHourExpired === true ? null : raw.fiveHour,
-            weekly: raw.weeklyExpired === true ? null : raw.weekly,
-          }
+          const family = agyStale ? null : agyFamilyView(account, spec.family)
           return h('div', { key: account.id, 'data-agy-account': account.id },
             h('div', {
               style: { ...style.wbRow, paddingLeft: depth }, className: 'ofm-row',
@@ -3175,11 +3234,50 @@ window.__ModuleLoader__.load({
 
       // ── 隐藏态：只留一个小胶囊，避免占着屏幕又找不回来 ───────────────────
       if (hidden) {
+        // 胶囊显示哪一项：由设置里的主订阅决定。额度类给 5h / 1w 两个百分比，
+        // 积分与余额给一个数——两种口径没法合成一个数，所以按订阅分别取。
+        const pillText = (() => {
+          if (primary === 'ofm') return total === null ? '—' : kilo(total)
+          if (primary === 'workbuddy') {
+            const sum = sumSpend(wbRows.map(row => row.credits))
+            return sum === null ? '—' : kilo(sum)
+          }
+          if (primary === 'beichen') return beichenBalance === null ? '—' : formatAmount(beichenBalance, 'USD')
+          if (primary === 'codex') {
+            return codexStale ? t('codexStale') : [
+              codexFiveHour === null ? null : `${t('codexChipFiveHour')} ${pct(codexFiveHour)}`,
+              codexWeekly === null ? null : `${t('codexChipWeekly')} ${pct(codexWeekly)}`,
+            ].filter(Boolean).join(' · ') || '—'
+          }
+          // Gemini / Claude 走同一份账号池读数，只是模型族不同。
+          if (primary === 'agy' || primary === 'claude') {
+            if (agyStale) return t('agyStale')
+            const view = agyFamilyView(agyActiveAccount, primary === 'agy' ? 'google' : 'anthropic')
+            if (view === null) return '—'
+            return [
+              view.fiveHour === null ? null : `${t('codexChipFiveHour')} ${Math.round(view.fiveHour)}%`,
+              view.weekly === null ? null : `${t('codexChipWeekly')} ${Math.round(view.weekly)}%`,
+            ].filter(Boolean).join(' · ') || '—'
+          }
+          // 空串：升级前的行为，所有渠道余额合计。
+          return kilo(total ?? NaN)
+        })()
+        const pillLabel = primary === 'ofm' ? t('primaryShortOfm')
+          : primary === 'workbuddy' ? t('primaryShortWb')
+          : primary === 'beichen' ? t('primaryShortBeichen')
+          : primary === 'codex' ? t('primaryShortCodex')
+          : primary === 'agy' ? t('primaryShortAgy')
+          : primary === 'claude' ? t('primaryShortClaude')
+          : t('show')
         return h('div', {
           'data-ofm-credit-watch': 'pill',
           style: {
             ...style.panel, width: 'auto', height: 'auto',
-            left: leftOf(pos, typeof window.innerWidth === 'number' ? window.innerWidth : 1280, 96),
+            // 胶囊宽度随主订阅的读数变化（「Gemini 5h 80% · 1w 95%」比
+            // 「积分 9.5k」宽一倍），按固定宽度换算左边会把它推出屏幕，
+            // 所以改成贴右边：宽度再怎么变都不越界。
+            left: 'auto', right: Math.max(0, pos.relRight),
+            maxWidth: 'calc(100vw - 24px)',
             borderRadius: 999,
           },
         }, h('button', {
@@ -3188,11 +3286,12 @@ window.__ModuleLoader__.load({
           style: {
             border: 'none', background: 'transparent', cursor: 'pointer', color: 'inherit',
             padding: '6px 12px', fontSize: 11.5, display: 'flex', alignItems: 'center', gap: 6,
+            whiteSpace: 'nowrap',
           },
           title: t('expand'),
         },
-        h('span', { style: { fontWeight: 600 } }, t('show')),
-        h('span', { style: { fontVariantNumeric: 'tabular-nums' } }, kilo(total ?? NaN))))
+        h('span', { style: { fontWeight: 600 } }, pillLabel),
+        h('span', { style: { fontVariantNumeric: 'tabular-nums' }, 'data-ofm-credit-watch-pill': 'value' }, pillText)))
       }
 
       return h('div', { 'data-ofm-credit-watch': 'panel', style: style.panel, role: 'region', 'aria-label': t('title') },
@@ -3329,6 +3428,7 @@ window.__ModuleLoader__.load({
       accumulateLocal, loadLocalDaily, loadPos, leftOf, localDate, round2,
       loadSize, saveSize, clampSize, relRightFor, sizeLimits, resizeFromDrag,
       SIZE_KEY, MIN_WIDTH, MIN_HEIGHT, HANDLES, CURSOR_BY_DIR,
+      PRIMARY_KEY, PRIMARY_KEYS, SECTION_LABEL, normalizePrimary,
     }
     return module.exports
   },
