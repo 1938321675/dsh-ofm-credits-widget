@@ -95,12 +95,6 @@ window.__ModuleLoader__.load({
     const VIEW_KEY = 'ofm-credit-watch.view'
     /** 统计界面一屏放几天。 */
     const STATS_DAYS = 7
-    /** 统计界面「渠道明细」区高度持久化键；null 表示随内容自适应。 */
-    const STATS_SPLIT_KEY = 'ofm-credit-watch.statsSplit'
-    /** 明细区最少留几行的高度，再小就没有滚动条的意义了。 */
-    const STATS_SPLIT_MIN = 48
-    /** 主界面「渠道列表 / WorkBuddy 分区」的分隔高度持久化键。 */
-    const MAIN_SPLIT_KEY = 'ofm-credit-watch.mainSplit'
     /** 「都在安静」的判定窗口：超过它就当作不活跃。 */
     const IDLE_WINDOW_MS = 5 * 60_000
     /** 卡片默认宽度：位置换算、拖动夹取、手柄复位共用一个常量。 */
@@ -343,8 +337,6 @@ window.__ModuleLoader__.load({
         statsNext: '后一天',
         statsNoData: '暂无数据',
         wbAccumulated: '累计积分',
-        statsSplitHint: '上下拖动改变明细区高度，双击复位',
-        mainSplitHint: '上下拖动改变渠道列表高度，双击复位',
         wbToday: '今日',
         wbTotal: '累计',
         wbUnavailable: '未连接 WorkBuddy',
@@ -487,8 +479,6 @@ window.__ModuleLoader__.load({
         statsNext: 'Next day',
         statsNoData: 'no data',
         wbAccumulated: 'total credits',
-        statsSplitHint: 'Drag up or down to resize, double-click to reset',
-        mainSplitHint: 'Drag to resize the channel list, double-click to reset',
         wbToday: 'today',
         wbTotal: 'total',
         wbUnavailable: 'WorkBuddy not connected',
@@ -784,52 +774,6 @@ window.__ModuleLoader__.load({
     /** 写尺寸。 */
     function saveSize(size) {
       try { window.localStorage?.setItem(SIZE_KEY, JSON.stringify(size)) } catch { /* 存储不可用 */ }
-    }
-
-    /**
-     * 统计界面明细区的高度。
-     *
-     * `null` 表示随内容自适应——与卡片高度本身同一套语义：没手动拖过就
-     * 让内容决定，拖过之后才固定下来。
-     */
-    function loadStatsSplit() {
-      return readSplit(STATS_SPLIT_KEY)
-    }
-
-    function saveStatsSplit(height) {
-      try { window.localStorage?.setItem(STATS_SPLIT_KEY, String(height)) } catch { /* 存储不可用 */ }
-    }
-
-    /** 主界面上下两块的分隔高度；语义与卡片尺寸一致，null 表示随内容。 */
-    function loadMainSplit() {
-      return readSplit(MAIN_SPLIT_KEY)
-    }
-
-    /**
-     * 读一个分隔高度。
-     *
-     * 读到之后按当前视口夹一次：存值可能来自更大的窗口，也可能是旧版本留下的
-     * 异常值。不夹的话列表会高过整张卡片，下半区被挤到看不见的地方——
-     * 看起来就像「WorkBuddy 分区消失了」。
-     */
-    function readSplit(key) {
-      try {
-        const raw = Number(window.localStorage?.getItem(key))
-        if (!Number.isFinite(raw) || raw < STATS_SPLIT_MIN) return null
-        const vh = typeof window.innerHeight === 'number' ? window.innerHeight : 800
-        return clampStatsSplit(raw, vh * 0.6)
-      } catch { return null }
-    }
-
-    function saveMainSplit(height) {
-      try { window.localStorage?.setItem(MAIN_SPLIT_KEY, String(height)) } catch { /* 存储不可用 */ }
-    }
-
-    /** 把明细区高度夹进可用范围；上限由调用方按卡片实际高度给。 */
-    function clampStatsSplit(height, maxHeight) {
-      if (!Number.isFinite(height)) return null
-      const max = Math.max(STATS_SPLIT_MIN, Math.round(maxHeight))
-      return Math.round(Math.min(Math.max(STATS_SPLIT_MIN, height), max))
     }
 
     /**
@@ -1329,10 +1273,6 @@ window.__ModuleLoader__.load({
       const [usage, setUsage] = useState({ available: true, days: [] })
       // 统计界面当前选中的日期；空串表示"还没选，跟最新一天走"。
       const [usageDate, setUsageDate] = useState('')
-      // 统计界面「渠道明细」区的高度：null 表示随内容自适应，拖过分隔条后固定。
-      const [statsSplit, setStatsSplit] = useState(loadStatsSplit)
-      // 主界面「渠道列表」区的高度：同上，拖过中间的横条后固定。
-      const [mainSplit, setMainSplit] = useState(loadMainSplit)
       // 北辰 API 的余额与按日用量；null 表示还没取到过（首轮之前）。
       // 声明放在所有 useState 之后：离线渲染测试按声明顺序取下标注入状态，
       // 插在中间会把后面每一个状态都挤错位。
@@ -1882,97 +1822,6 @@ window.__ModuleLoader__.load({
         },
       })
 
-      // ── 统计界面：分隔条拖动 ────────────────────────────────────────────
-      // 与卡片八向缩放同一套 pointer 捕获：拖出卡片范围也不中断。
-      // 存的是明细区高度；上限取「卡片内容区还要给下半区留位置」之后的值。
-      const splitDrag = useRef(null)
-      /**
-       * 分隔条的拖动处理。
-       *
-       * 两块（主界面 / 统计界面）的分隔条行为完全一样，只是写回的状态与
-       * 持久化键不同，所以抽成一个工厂，不写两份。
-       *
-       * 按下之后把 pointermove / pointerup 挂到 window 上，而不是靠元素自己的
-       * pointer capture：拖动会改状态、触发重渲染，一旦分隔条那个 DOM 节点被
-       * 换掉，捕获就失效、后续事件全丢，表现就是「光标变了但拖不动」。挂在
-       * window 上则与元素存亡无关，指针拖出卡片范围也不会中断。
-       */
-      function makeSplitHandlers({ listSelector, onStart, onChange, onCommit, onReset }) {
-        const stop = () => {
-          const state = splitDrag.current
-          splitDrag.current = null
-          window.removeEventListener('pointermove', move)
-          window.removeEventListener('pointerup', stop)
-          window.removeEventListener('pointercancel', stop)
-          if (state !== null) state.onCommit()
-        }
-        const move = event => {
-          const state = splitDrag.current
-          if (state === null) return
-          // 夹进 [下限, 上限]：下限是内容自然高度，往上拖到它就停，不会把行压扁。
-          const raw = state.startHeight + (event.clientY - state.startY)
-          const floor = Number.isFinite(state.minHeight) ? state.minHeight : STATS_SPLIT_MIN
-          const ceiling = Math.max(floor, Number.isFinite(state.maxHeight) ? state.maxHeight : raw)
-          state.onChange(Math.round(Math.min(Math.max(floor, raw), ceiling)))
-          event.preventDefault()
-        }
-        return {
-          onPointerDown: event => {
-            if (event.button !== undefined && event.button !== 0) return
-            const list = event.currentTarget?.parentElement?.querySelector?.(listSelector)
-            if (list === null || list === undefined) return
-            // 上限取「卡片可用高度减一个最小块」：拖到顶就是列表占满、下半区还剩最小块。
-            // 用 body 的 clientHeight 而不是列表自己的高度——用后者的话拖动量
-            // 一大就到底，往下拖会立刻没有余量。
-            const body = list.parentElement
-            const available = body?.clientHeight || 320
-            if (typeof onStart === 'function') onStart()
-            // 下限用实测的内容自然高度：渠道 4 个时内容只有 ~90px，钉在 48 会把行压扁。
-            // scrollHeight 是「不滚动时该有多高」，拖到它就停住，行高保持正常。
-            const natural = Math.round(list.scrollHeight)
-            // 下方余量：body 里除去列表还剩多少，列表可以把它征用。
-            const below = Math.max(0, available - list.offsetHeight)
-            // 自适应卡片（body 高度 == 列表高度）时余量是 0，直接算出上限就等于
-            // 下限——向下拖会被立刻夹住。此时给一个「撑高卡片」的额度，让拖动
-            // 表现为把列表拉大、卡片跟着长高。onStart 已把卡片高度固化，所以
-            // 撑大是真实发生的高度变化，行不会被压扁。
-            const grow = below > 0 ? 0 : Math.max(160, Math.round(list.scrollHeight))
-            const ceiling = Math.max(Math.round(list.scrollHeight) + below + grow, list.offsetHeight, STATS_SPLIT_MIN)
-            splitDrag.current = {
-              startY: event.clientY,
-              startHeight: list.offsetHeight,
-              minHeight: Math.max(1, natural),
-              maxHeight: ceiling,
-              onChange, onCommit,
-            }
-            window.addEventListener('pointermove', move)
-            window.addEventListener('pointerup', stop)
-            window.addEventListener('pointercancel', stop)
-            event.preventDefault()
-            event.stopPropagation()
-          },
-          onDoubleClick: event => {
-            event.preventDefault()
-            event.stopPropagation()
-            onReset()
-          },
-        }
-      }
-
-      // 统计界面：明细区高度。
-      const splitHandlers = makeSplitHandlers({
-        listSelector: '[data-stats-list]',
-        onChange: setStatsSplit,
-        onCommit: () => setStatsSplit(current => {
-          if (current !== null) saveStatsSplit(current)
-          return current
-        }),
-        onReset: () => {
-          setStatsSplit(null)
-          try { window.localStorage?.removeItem(STATS_SPLIT_KEY) } catch { /* 存储不可用 */ }
-        },
-      })
-
       // 隐藏态小胶囊上那个总数：所有有余额的渠道合计。
       const total = useMemo(() => {
         let sum = 0
@@ -2058,42 +1907,19 @@ window.__ModuleLoader__.load({
           border: 'none', background: 'transparent', cursor: 'pointer',
           color: 'var(--dsw-alias-label-secondary, #888)', fontSize: 13, lineHeight: 1, borderRadius: 6,
         },
-        // 高度自适应时列表最多 320 高；用户拉过右下角之后改成吃满剩余空间。
-        //
-        // 拖过分隔条之后去掉 320 上限：列表高度由用户指定，再压一个 maxHeight
-        // 就变成「列表没变高、只是里面滚了」，拖动看起来没反应。
-        //
-        // 但**不能**改成 overflowY: visible——卡片拉过右下角时 panel 是固定高度
-        // 且 overflow: hidden，visible 会让下半区溢出到卡片外被裁掉，表现就是
-        // WorkBuddy 分区整个消失。始终保留自身滚动，两种情况都能看到全部内容。
-        // 三种情形：
-        //   1. 默认（没拖过分隔条）：整体滚动，最高 320；
-        //   2. 卡片被拉过右下角：body 吃满剩余空间并滚动；
-        //   3. 拖过分隔条：body 变成纵向 flex 容器，列表固定高度、下半区 flex:1
-        //      吃掉剩余——只有这样才能"拖矮上面、下面变大"，横线才会真的跟着走。
-        //      此时 body 自己不滚动，由两块各自滚。
         // 内容区高度上限。
         //
-        // 面板现在是「height:auto + max-height」，这种组合下 flex 子项**不会**
-        // 被压缩：body 会按内容长到自然高度，自身 overflowY 不触发，超出的
-        // 部分被 panel 的 overflow:hidden 直接裁掉（表现为下半区内容凭空消失）。
-        // 所以这里显式把 body 的高度也按同一个上限夹一次，让该滚的真的滚。
+        // 面板是「height:auto + max-height」，这种组合下 flex 子项**不会**被
+        // 压缩：body 会按内容长到自然高度，自身 overflowY 不触发，超出的部分
+        // 被 panel 的 overflow:hidden 直接裁掉（表现为下半区内容凭空消失）。
+        // 所以这里也按同一个上限夹一次，让该滚的真的滚。
         //
-        // 三种情形：
-        //   1. 默认（没拉过高、没拖过分隔条）：最高 320；
-        //   2. 拉过右下角：上限是「卡片上限减标题栏」；
-        //   3. 拖过分隔条：body 变成纵向 flex 容器，上下两块分配高度，
-        //      列表定高、下半区吃剩余——这样横线拖到哪就跟到哪。
-        body: mainSplit !== null && !configOpen
-          ? {
-            flex: '1 1 auto', minHeight: 0, overflowY: 'auto',
-            display: 'flex', flexDirection: 'column', padding: '4px 0 6px',
-            maxHeight: size.height === null ? 320 : Math.max(160, size.height - HEAD_HEIGHT),
-          }
-          : {
-            overflowY: 'auto', padding: '4px 0 6px',
-            maxHeight: size.height === null ? 320 : Math.max(160, size.height - HEAD_HEIGHT),
-          },
+        // 没拉过右下角时上限是 320；拉过之后是「卡片上限减标题栏」，
+        // 下限保底 160，免得拉到极矮时内容区塌成一个点。
+        body: {
+          overflowY: 'auto', padding: '4px 0 6px',
+          maxHeight: size.height === null ? 320 : Math.max(160, size.height - HEAD_HEIGHT),
+        },
         // 四列：色条 / 名称 / 本分钟消耗 / 余额（余额下方叠当日累计）。
         // 消耗与余额分成两列，数字不再挤在同一格里——量级差很大时
         // （1352 余额 vs −1.0 消耗）挤在一列会读成一串。
@@ -2226,16 +2052,8 @@ window.__ModuleLoader__.load({
         statsHint: {
           padding: '6px 10px 8px', color: 'var(--dsw-alias-label-secondary, #888)', fontSize: 10.5,
         },
-        // 明细区：没拖过分隔条时随内容长；拖过之后固定高度并自己滚动。
-        statsListAuto: { overflowY: 'auto' },
-        statsList: { overflowY: 'auto' },
-        // 分隔条：平时就是一条边线，鼠标贴上去才透出一点提示色。
-        // 上下各留 3px 的可点区域，纯 1px 的线很难抓。
-        statsSplitter: {
-          height: 7, margin: '1px 0', cursor: 'row-resize', touchAction: 'none',
-          borderTop: '1px solid var(--dsw-alias-border-l1, rgba(128,128,128,.16))',
-          background: 'transparent',
-        },
+        // 明细区：高度随内容，由外层内容区统一滚动。
+        statsList: {},
         statsWbTotal: {
           display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8,
           padding: '4px 10px 4px',
@@ -2244,15 +2062,11 @@ window.__ModuleLoader__.load({
         statsWbAmount: { fontWeight: 600, fontVariantNumeric: 'tabular-nums', color: 'var(--dsw-alias-label-primary, inherit)' },
         // ── WorkBuddy 分区 ──
         // 与渠道行同一套视觉语言，多一列当前余额。
-        // 上边框由分隔条负责画：这里再画一条就成了并排的两条线。
-        //
-        // 拖过分隔条之后由它吃满剩余高度，横线才会跟着手走；
-        // minHeight: 0 让它能被压下去（内容自己滚），不把卡片顶大。
-        wbWrap: mainSplit === null ? {} : { flex: '1 1 auto', minHeight: 0, overflowY: 'auto' },
-        // 次要分区（北辰 / GPT / OFM）：与 WorkBuddy 同一种视觉，但不参与
-        // flex 高度分配——它们都抢 flex-grow 会把渠道列表挤出可视区（实测
-        // 表现为「退出设置后渠道列表被顶走，只剩分区」）。定高内容自然排。
-        sectionWrap: mainSplit === null ? {} : { flex: '0 0 auto', minHeight: 0, overflowY: 'auto' },
+        // 分区之间由注入样式表补分隔线，这里不再画线。
+        wbWrap: {},
+        // 次要分区（北辰 / GPT 订阅 / OFM 模型）：与 WorkBuddy 同一种视觉，
+        // 高度都由内容决定，不参与 flex 分配。
+        sectionWrap: {},
         // 大栏标题栏：左侧一根 3px 的高光条标身份，悬停由注入的样式表补背景。
         // 内边距比数据行多 1px，标题栏看起来是「片」，数据行是「条」。
         wbHead: {
@@ -2538,10 +2352,10 @@ window.__ModuleLoader__.load({
               output: formatTokens(buckets.output),
             })),
 
-          // 渠道明细：当天有调用的渠道逐行列出。高度可调，超出部分自己滚动——
-          // 渠道多的日子里，这一区是唯一会变长的地方。
+          // 渠道明细：当天有调用的渠道逐行列出。高度随内容，不设固定高度，
+          // 也不做拖动分隔——当天只有一行时它就一行高，累计积分紧跟在下面。
           h('div', {
-            style: statsSplit === null ? style.statsListAuto : { ...style.statsList, height: statsSplit },
+            style: style.statsList,
             'data-stats-list': 'true',
           },
             channels.length === 0 && codexTotal === null
@@ -2604,16 +2418,6 @@ window.__ModuleLoader__.load({
                     h('span', { style: style.statsAmount }, formatTokens(beichenTotal)),
                     h('span', { style: style.statsCalls }, `−$${(beichenDay?.actualCost || 0).toFixed(2)}`))),
               ]),
-
-          // 分隔条：上下拖动改变明细区高度，双击复位成随内容自适应。
-          // 平时只是一条边线，鼠标贴上去才透出提示色——与卡片边缘同一手感。
-          h('div', {
-            key: '__split',
-            style: style.statsSplitter,
-            'data-stats-splitter': 'true',
-            title: t('statsSplitHint'),
-            ...splitHandlers,
-          }),
 
           // WorkBuddy 累计积分：所有账号合并，放在这里是因为主界面只需要当天。
           wbAccumulatedTotal === null ? null : h('div', { style: style.statsWbTotal },
@@ -3423,8 +3227,6 @@ window.__ModuleLoader__.load({
       normalizeHidden, toggleHidden, CHANNELS, DICT, HIDDEN_KEY, WB_OPEN_KEY,
       mapLimit, shouldPollChannel, failureRow, sumSpend, wbLedgerKey,
       totalTokens, formatTokens, fetchUsage, indexOfDate, usageOfDate, USAGE_URL, VIEW_KEY, STATS_DAYS,
-      loadStatsSplit, saveStatsSplit, clampStatsSplit, STATS_SPLIT_KEY, STATS_SPLIT_MIN,
-      loadMainSplit, saveMainSplit, MAIN_SPLIT_KEY,
       fetchWorkBuddyRegion, normalizeWorkBuddy, MAX_CONCURRENCY, HIDDEN_POLL_MS, STALE_ROW_MS, WB_POLL_MS,
       formatAmount, unitOf, toneOf, expireOf, tooltipOf, normalizeTotals,
       accumulateLocal, loadLocalDaily, loadPos, leftOf, localDate, round2,

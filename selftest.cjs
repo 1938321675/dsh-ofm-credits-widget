@@ -640,41 +640,6 @@ check('formatTokens NaN', t.formatTokens(NaN), '—')
   check('usageOfDate 跳过脏条目', t.usageOfDate([null, { date: '2026-11-16' }], '2026-11-16')?.date, '2026-11-16')
 }
 
-// ── 18. 统计界面的分隔高度 ────────────────────────────────────────────────
-// 与卡片尺寸同一套语义：没拖过是 null（随内容），拖过之后夹进可用范围。
-check('clampStatsSplit 原样返回合法值', t.clampStatsSplit(120, 400), 120)
-check('clampStatsSplit 顶住下限', t.clampStatsSplit(10, 400), t.STATS_SPLIT_MIN)
-check('clampStatsSplit 顶住上限', t.clampStatsSplit(9999, 400), 400)
-check('clampStatsSplit 上限小于下限时用下限', t.clampStatsSplit(9999, 10), t.STATS_SPLIT_MIN)
-check('clampStatsSplit 取整', t.clampStatsSplit(120.6, 400), 121)
-check('clampStatsSplit NaN 返回 null', t.clampStatsSplit(NaN, 400), null)
-
-{
-  global.window.localStorage._data.delete(t.STATS_SPLIT_KEY)
-  check('没存过时读成 null（随内容自适应）', t.loadStatsSplit(), null)
-
-  t.saveStatsSplit(180)
-  check('存过之后读回同一个值', t.loadStatsSplit(), 180)
-
-  global.window.localStorage.setItem(t.STATS_SPLIT_KEY, '不是数字')
-  check('坏值回落成 null', t.loadStatsSplit(), null)
-
-  global.window.localStorage.setItem(t.STATS_SPLIT_KEY, '5')
-  check('小于下限的存量值回落成 null', t.loadStatsSplit(), null)
-
-  // 存量值可能来自更大的窗口或旧版本的异常值：读的时候要按当前视口夹一次，
-  // 否则列表会高过整张卡片，下半区被挤到看不见——表现为「分区消失了」。
-  global.window.localStorage.setItem(t.STATS_SPLIT_KEY, '100000')
-  check('超大存量值按视口夹回', t.loadStatsSplit(), Math.round(800 * 0.6))
-  check('主界面分隔同样夹取', (() => {
-    global.window.localStorage.setItem(t.MAIN_SPLIT_KEY, '100000')
-    return t.loadMainSplit()
-  })(), Math.round(800 * 0.6))
-
-  global.window.localStorage._data.delete(t.STATS_SPLIT_KEY)
-  global.window.localStorage._data.delete(t.MAIN_SPLIT_KEY)
-}
-
 // ── 收口 ──────────────────────────────────────────────────────────────────
 testReadChannel()
   .then(testReadChannelDetail)

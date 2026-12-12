@@ -186,14 +186,14 @@ const IDX = {
   lang: 0, rows: 1, delta: 2, lastSpent: 3, loading: 4, updatedAt: 5,
   error: 6, now: 7, pos: 8, hidden: 9, hiddenIds: 10, configOpen: 11,
   today: 12, size: 13,
-  // WorkBuddy 分区：接在 size 之后，前面十四个下标不受影响。
+  // WorkBuddy 分区：接在 size 之后。
   wbRows: 14, wbLedger: 15, wbConnected: 16, wbOpen: 17, wbLoading: 18,
   // 视图与 token 用量：接在 WorkBuddy 之后。
-  view: 19, usage: 20, usageDate: 21, statsSplit: 22, mainSplit: 23,
+  view: 19, usage: 20, usageDate: 21,
   // 北辰 API 及后续大栏：声明在所有 useState 之后，下标依次排开。
-  beichen: 24, codex: 25, ofmTokens: 26, agy: 27, hiddenSections: 28, codexOpen: 29, beichenOpen: 30, ofmOpen: 31, agyOpen: 32, claudeOpen: 33,
+  beichen: 22, codex: 23, ofmTokens: 24, agy: 25, hiddenSections: 26, codexOpen: 27, beichenOpen: 28, ofmOpen: 29, agyOpen: 30, claudeOpen: 31,
   // 主订阅：接在最后一栏的折叠状态之后。
-  primary: 34,
+  primary: 32,
 }
 
 /** WorkBuddy 分区节点。 */
@@ -575,19 +575,16 @@ check('configOpen 为 true 时显示配置面板',
   const noUsageTexts = allText(noUsage).join(' ')
   check('没有用量数据时不显示 token 小字', noUsageTexts.includes('token'), false)
 
-  // 分隔条：拖它改明细区高度。它在统计视图里始终存在，与有没有渠道无关。
+  // 分隔条已移除：统计页与主界面都不再有上下拖动改高度的入口，
+  // 高度一律由内容决定。
   const splitter = flatten(stats).find(n => n.props !== undefined && n.props['data-stats-splitter'] === 'true')
-  check('统计视图有可拖动分隔条', splitter !== undefined, true)
-  check('分隔条用上下拖动光标', splitter?.props.style?.cursor, 'row-resize')
+  check('统计视图不再有分隔条', splitter, undefined)
 
-  // 明细区容器：没拖过是自适应，拖过之后带固定高度。
-  const autoList = flatten(stats).find(n => n.props !== undefined && n.props['data-stats-list'] === 'true')
-  check('没拖过时明细区没有固定高度', autoList?.props.style?.height, undefined)
-  const sizedList = flatten(render({
-    [IDX.rows]: fullRows(), [IDX.hiddenIds]: new Set(),
-    [IDX.view]: 'stats', [IDX.usage]: sampleUsage, [IDX.statsSplit]: 160,
-  })).find(n => n.props !== undefined && n.props['data-stats-list'] === 'true')
-  check('拖过之后明细区带固定高度', sizedList?.props.style?.height, 160)
+  // 明细区容器：高度交给内容，不定高也不设上限。
+  const statsList = flatten(stats).find(n => n.props !== undefined && n.props['data-stats-list'] === 'true')
+  check('明细区不定高', statsList?.props.style?.height, undefined)
+  check('明细区不设高度上限', statsList?.props.style?.maxHeight, undefined)
+  check('明细区不自带滚动（交给外层内容区）', statsList?.props.style?.overflowY, undefined)
 
   // 统计视图下不该再出现渠道列表行——它是整块替换。
   check('统计视图不渲染渠道列表', countRows(stats), 0)
@@ -1034,6 +1031,17 @@ check('configOpen 为 true 时显示配置面板',
   check('拉出来的高度只作上限', style.maxHeight, 900)
   // 内容区不会因为上限而撑开：仍按自身内容算高。
   check('内容区不按上限撑高', panelOf(allCollapsed).props.style.minHeight, undefined)
+
+  // 统计页只有一行明细时，明细区就一行高——不占整块空白把
+  // 「累计积分」顶到很远的地方。
+  const oneRow = flatten(render({
+    [IDX.rows]: fullRows(), [IDX.hiddenIds]: new Set(), [IDX.hiddenSections]: new Set(),
+    [IDX.view]: 'stats',
+    [IDX.usage]: { available: true, days: [{ date: '2026-12-12',
+      ofm: { input: 1_300_000, output: 199_000, cacheRead: 15_000_000, calls: 184 } }] },
+  })).find(node => node.props?.['data-stats-list'] === 'true')
+  check('单行明细时明细区不定高', oneRow?.props.style?.height, undefined)
+  check('单行明细时明细区不设上限', oneRow?.props.style?.maxHeight, undefined)
 }
 
 // ── 14c. 内容超高时必须能滚，不能被卡片裁掉 ──────────────────────────────
@@ -1046,7 +1054,7 @@ check('configOpen 为 true 时显示配置面板',
     .find(node => node.props?.['data-ofm-credit-watch-body'] !== undefined)
   const base = { [IDX.rows]: fullRows(), [IDX.hiddenIds]: new Set(), [IDX.hiddenSections]: new Set() }
 
-  // 统计页内容多（七格合计 + 三桶 + 明细 + 分隔条 + 累计行）。
+  // 统计页内容多（七格合计 + 三桶 + 明细 + 累计行）。
   const stats = bodyOf({ ...base, [IDX.view]: 'stats', [IDX.usage]: {
     available: true,
     days: [{ date: '2026-12-12', ofm: { input: 100, output: 50, cacheRead: 1000, calls: 2 },
@@ -1060,11 +1068,6 @@ check('configOpen 为 true 时显示配置面板',
   const tall = bodyOf({ ...base, [IDX.view]: 'stats', [IDX.size]: { width: 340, height: 700 } })
   check('拉高后内容区上限放宽', tall?.props.style.maxHeight, 652)
   check('拉高后内容区仍可滚动', tall?.props.style.overflowY, 'auto')
-
-  // 拖过分隔条的那一路（flex 分配）同样要能滚，不能靠外层裁剪。
-  const split = bodyOf({ ...base, [IDX.mainSplit]: 200, [IDX.ofmTokens]: ofmReading })
-  check('拖过分隔条后内容区也可滚动', split?.props.style.overflowY, 'auto')
-  check('拖过分隔条后内容区也有上限', Number.isFinite(split?.props.style.maxHeight), true)
 
   // 没拉过高度时上限是 320，与默认观感一致。
   check('默认上限 320', bodyOf(base)?.props.style.maxHeight, 320)
